@@ -238,7 +238,7 @@ func displayVersion() {
 	const inner = 38
 	fmt.Printf("%s╭%s%s╮%s\n", border, strings.Repeat("─", inner), border, reset)
 	fmt.Printf("%s│%s  %s◆ Minimal Coding Agent Harness%s%*s%s│%s\n",
-		border, reset, title, reset, inner-33, "", border, reset)
+		border, reset, title, reset, inner-32, "", border, reset)
 	fmt.Printf("%s╰%s%s╯%s\n", border, strings.Repeat("─", inner), border, reset)
 
 	version := gitHash
@@ -345,6 +345,7 @@ func displayHelp() {
 	fmt.Println("  export CODING_AGENT_THEME=solarized")
 	fmt.Println("  coding-agent --theme light")
 }
+
 func displayTools() {
 	fmt.Println("Available tools:")
 	fmt.Println()
