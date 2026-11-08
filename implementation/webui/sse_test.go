@@ -135,7 +135,6 @@ func TestSession_ResetClearsState(t *testing.T) {
 	}
 }
 
-
 // TestSession_BroadcastDropsCounted verifies that when a subscriber's channel
 // is full, dropped events are counted (I-09) and terminal events are still
 // delivered by evicting the oldest queued event.

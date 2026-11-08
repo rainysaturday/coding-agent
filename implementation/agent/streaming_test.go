@@ -82,7 +82,6 @@ func TestRun_NonStreamingWithCallback_DoesNotForceStreamingInference(t *testing.
 	}
 }
 
-
 func TestStreamResult_Callback(t *testing.T) {
 	var received []inference.StreamingChunk
 
