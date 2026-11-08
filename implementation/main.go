@@ -70,11 +70,6 @@ func main() {
 		}
 	}
 
-	// Export the resolved configuration to CODING_AGENT_* env vars so spawned
-	// subagents inherit the same settings (model, endpoint, key, tokens, tools,
-	// etc.) even when they were provided via CLI flags rather than the environment.
-	exportResolvedConfigToEnv(cfg)
-
 	// Apply theme (CLI flag overrides env var; default is "dark")
 	if cfg.Theme != "" {
 		if err := colors.ApplyTheme(cfg.Theme); err != nil {
@@ -85,7 +80,7 @@ func main() {
 
 	// Handle version flag
 	if cfg.ShowVersion {
-		displayVersion()
+		displayVersion(cfg)
 		os.Exit(0)
 	}
 
@@ -100,6 +95,18 @@ func main() {
 		displayTools()
 		os.Exit(0)
 	}
+
+	// Resolve the model before the agent is built: when the user did not name
+	// one, the server's own model list decides (requirement 050). This runs
+	// after the --version/--help/--list-tools exits so those stay offline.
+	resolveModelAtStartup(cfg)
+
+	// Export the resolved configuration to CODING_AGENT_* env vars so spawned
+	// subagents inherit the same settings (model, endpoint, key, tokens, tools,
+	// etc.) even when they were provided via CLI flags rather than the environment.
+	// This happens after model resolution so subagents inherit the *detected*
+	// model instead of querying the model list again themselves.
+	exportResolvedConfigToEnv(cfg)
 
 	// Set build version for agent debug logging
 	version := gitHash
@@ -135,6 +142,45 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%sError: %v%s\n", colors.GetColor("red"), err, colors.GetColor("reset"))
 		os.Exit(1)
 	}
+}
+
+// resolveModelAtStartup decides which model the session will use. When the user
+// named one (--model, CODING_AGENT_MODEL or a config file) that name is kept
+// untouched; otherwise the inference server is asked which model it serves,
+// which is the common case of a local server with a single model loaded
+// (requirement 050).
+//
+// Failing to reach the server is deliberately not fatal: the configured default
+// is kept and the reason is reported on stderr, so a server that is still
+// loading, or one that does not implement the models endpoint, degrades to the
+// previous behaviour instead of blocking startup.
+func resolveModelAtStartup(cfg *config.Config) {
+	if cfg.ModelExplicit {
+		return
+	}
+
+	model, err := inference.DetectModel(cfg)
+	if err != nil {
+		cfg.ModelAutoDetected = false
+		if !cfg.Quiet {
+			fmt.Fprintf(os.Stderr, "%sWarning: could not detect the model from %s: %v%s\n",
+				colors.GetColor("yellow"), cfg.APIEndpoint, err, colors.GetColor("reset"))
+			fmt.Fprintf(os.Stderr, "%s         using the default %q; pass --model to choose one%s\n",
+				colors.GetColor("dim"), cfg.Model, colors.GetColor("reset"))
+		}
+		return
+	}
+
+	cfg.Model = model
+	cfg.ModelAutoDetected = true
+}
+
+// modelNoticeLine describes the model in use and where the name came from.
+func modelNoticeLine(cfg *config.Config) string {
+	if cfg.ModelAutoDetected {
+		return fmt.Sprintf("Model: %s (detected from %s)", cfg.Model, cfg.APIEndpoint)
+	}
+	return fmt.Sprintf("Model: %s", cfg.Model)
 }
 
 // exportResolvedConfigToEnv exports the parent's resolved configuration to the
@@ -226,7 +272,7 @@ func exportResolvedConfigToEnv(cfg *config.Config) {
 	}
 }
 
-func displayVersion() {
+func displayVersion(cfg *config.Config) {
 	border := colors.GetColor("border")
 	title := colors.GetColor("bold") + colors.GetColor("magenta")
 	label := colors.GetColor("cyan")
@@ -252,6 +298,13 @@ func displayVersion() {
 	if buildTime != "" {
 		fmt.Printf("  %s%8s:%s %s%s%s\n", label, "Built", reset, value, buildTime, reset)
 	}
+	// The model is the one thing the user cannot infer from the version, and it
+	// is frequently not chosen by them at all, so say where the name came from.
+	model := cfg.Model
+	if cfg.ModelAutoDetected {
+		model += dim + " (detected from " + cfg.APIEndpoint + ")" + reset
+	}
+	fmt.Printf("  %s%8s:%s %s%s%s\n", label, "Model", reset, value, model, reset)
 	fmt.Println()
 }
 
@@ -272,7 +325,8 @@ func displayHelp() {
 	fmt.Println("      --debug-log path     Path to debug log file (default: debug.log)")
 	fmt.Println("      --debug-verbose             Print every request/response to stderr during inference")
 	fmt.Println("      --debug-verbose-verbose     Print raw SSE body for every streaming chunk to stderr")
-	fmt.Println("      --model string       Model to use (default: \"llama3\")")
+	fmt.Println("      --model string       Model to use (default: detected from the server's model list,")
+	fmt.Println("                                                    falling back to \"llama3\")")
 	fmt.Println("      --temperature float  Inference temperature (omitted when not set, uses model default)")
 	fmt.Println("      --max-tokens int     Maximum tokens to generate (default: 64000)")
 	fmt.Println("      --context-size int   Context window size (default: 128000)")
@@ -385,6 +439,12 @@ func runOneShotMode(cfg *config.Config) error {
 		if prompt == "" {
 			return fmt.Errorf("no prompt provided")
 		}
+	}
+
+	// One-shot output is routinely piped or captured, so the model notice goes
+	// to stderr and only under --verbose (requirement 050).
+	if cfg.Verbose && !cfg.Quiet {
+		fmt.Fprintf(os.Stderr, "%s%s%s\n", colors.GetColor("dim"), modelNoticeLine(cfg), colors.GetColor("reset"))
 	}
 
 	// Initialize agent
@@ -848,7 +908,7 @@ func isPromptExit(err error) bool {
 
 func runInteractiveMode(cfg *config.Config) error {
 	// Display welcome screen
-	displayVersion()
+	displayVersion(cfg)
 	fmt.Printf("%sType your request below. Use Ctrl+C to exit.%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
 	fmt.Printf("%sCommands start with '/': /stats, /clear, /clear-history, /read-only, /compress, /goal, /goal-off, /skill, /skills, /create-skill, /schedule%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
 	fmt.Println()

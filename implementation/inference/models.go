@@ -1,0 +1,209 @@
+// Model discovery: asking the inference server which model it actually serves.
+//
+// The default model name ("llama3") is a guess, and the usual deployment is a
+// local server with exactly one model loaded. Rather than failing when that
+// guess is wrong, the agent queries the OpenAI-compatible model list at startup
+// and uses the single model it finds (requirement 050).
+package inference
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/coding-agent/harness/config"
+)
+
+// modelsQueryTimeout bounds the startup model-list request. The chat timeouts
+// are deliberately enormous (24 hours by default) because a local server may be
+// busy loading weights, but startup must not stall for that long when the
+// endpoint is down or does not implement the models endpoint at all.
+const modelsQueryTimeout = 10 * time.Second
+
+// modelsResponseLimit caps how much of a model listing is read, so an endpoint
+// that answers every path with a huge body cannot blow up startup memory.
+const modelsResponseLimit = 4 << 20 // 4 MiB
+
+// listedModelIDsShown is how many model ids a "choose one" error enumerates
+// before collapsing the rest into a count. Copilot lists hundreds of models.
+const listedModelIDsShown = 8
+
+// ModelInfo is one entry of an OpenAI-compatible model listing.
+type ModelInfo struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	OwnedBy string `json:"owned_by"`
+}
+
+// modelListing is the response envelope. The OpenAI shape is
+// {"object":"list","data":[{"id":...}]}; some servers use {"models":[...]}
+// instead, so both are accepted.
+type modelListing struct {
+	Object string          `json:"object"`
+	Data   []ModelInfo     `json:"data"`
+	Models []modelListItem `json:"models"`
+}
+
+// modelListItem is a model entry that may be either an object ({"id":...} or
+// {"name":...}) or a bare string, depending on the server.
+type modelListItem struct {
+	id string
+}
+
+// UnmarshalJSON accepts both `{"id":"x"}` and `"x"`.
+func (m *modelListItem) UnmarshalJSON(data []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte(`"`)) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		m.id = s
+		return nil
+	}
+	var obj struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	m.id = obj.ID
+	if m.id == "" {
+		m.id = obj.Name
+	}
+	return nil
+}
+
+// buildModelsURL is buildURL() for the model-list endpoint: Copilot serves
+// /models, GitHub Models serves /inference/models, and everything else follows
+// the OpenAI convention of /v1/models.
+func (ic *InferenceClient) buildModelsURL() string {
+	base := strings.TrimRight(ic.endpoint, "/")
+	if ic.isCopilotEndpoint() {
+		return base + "/models"
+	}
+	if ic.isGitHubModelsEndpoint() {
+		return base + "/inference/models"
+	}
+	base = strings.TrimSuffix(base, "/v1")
+	return base + "/v1/models"
+}
+
+// ListModels asks the configured endpoint for the models it serves.
+func (ic *InferenceClient) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	url := ic.buildModelsURL()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if ic.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+ic.apiKey)
+	}
+	if ic.isCopilotEndpoint() {
+		req.Header.Set("Copilot-Integration-Id", "coding-agent")
+		req.Header.Set("Editor-Version", "coding-agent/1.0")
+	}
+
+	if ic.debugVerbose {
+		fmt.Fprintf(os.Stderr, "[DEBUG-VERBOSE] >>> Model list: GET %s\n", url)
+	}
+
+	resp, err := ic.client.Do(req)
+	if err != nil {
+		if ic.debugVerbose {
+			fmt.Fprintf(os.Stderr, "[DEBUG-VERBOSE] <<< Model list failed: %v\n", err)
+		}
+		return nil, fmt.Errorf("failed to query models at %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+
+	if ic.debugVerbose {
+		fmt.Fprintf(os.Stderr, "[DEBUG-VERBOSE] <<< Model list: %d %s\n", resp.StatusCode, resp.Status)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, modelsResponseLimit))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("model list request rejected (HTTP %d): authentication failed", resp.StatusCode)
+		}
+		detail := truncateOneLine(string(body), 200)
+		if detail != "" {
+			return nil, fmt.Errorf("model list request failed (HTTP %d): %s", resp.StatusCode, detail)
+		}
+		return nil, fmt.Errorf("model list request failed (HTTP %d)", resp.StatusCode)
+	}
+
+	var listing modelListing
+	if err := json.NewDecoder(io.LimitReader(resp.Body, modelsResponseLimit)).Decode(&listing); err != nil {
+		return nil, fmt.Errorf("failed to parse model list from %s: %w", url, err)
+	}
+
+	models := make([]ModelInfo, 0, len(listing.Data)+len(listing.Models))
+	models = append(models, listing.Data...)
+	for _, m := range listing.Models {
+		models = append(models, ModelInfo{ID: m.id})
+	}
+	return models, nil
+}
+
+// DetectModel asks the endpoint which model it serves and returns that name.
+//
+// A local inference server normally has exactly one model loaded, so a listing
+// of one is used directly. Anything else is refused rather than guessed at: an
+// empty list means the server told us nothing, and several models (a hosted
+// endpoint such as Copilot, or a server with multiple models loaded) means a
+// guess could silently run the whole session on the wrong model. Callers keep
+// their configured default when an error is returned.
+func DetectModel(cfg *config.Config) (string, error) {
+	ic := NewInferenceClient(cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), modelsQueryTimeout)
+	defer cancel()
+
+	models, err := ic.ListModels(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		if id := strings.TrimSpace(m.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+
+	switch len(ids) {
+	case 0:
+		return "", fmt.Errorf("server at %s reported no models", cfg.APIEndpoint)
+	case 1:
+		return ids[0], nil
+	default:
+		return "", fmt.Errorf("server at %s offers %d models (%s); pass --model to choose one",
+			cfg.APIEndpoint, len(ids), joinModelIDs(ids))
+	}
+}
+
+// joinModelIDs lists model ids for an error message, collapsing long listings.
+func joinModelIDs(ids []string) string {
+	if len(ids) <= listedModelIDsShown {
+		return strings.Join(ids, ", ")
+	}
+	return fmt.Sprintf("%s, ... and %d more", strings.Join(ids[:listedModelIDsShown], ", "), len(ids)-listedModelIDsShown)
+}
+
+// truncateOneLine flattens a server error body onto one line and caps its
+// length so it can be embedded in a single-line message.
+func truncateOneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
+}

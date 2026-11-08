@@ -53,6 +53,13 @@ func (s *Server) Serve() error {
 	fmt.Printf("%s  Coding Agent Web UI%s\n", colors.GetColor("blue"), colors.GetColor("reset"))
 	fmt.Printf("%s============================================================%s\n", colors.GetColor("blue"), colors.GetColor("reset"))
 	fmt.Printf("  %sWeb UI running at: %shttp://%s%s\n", colors.GetColor("cyan"), colors.GetColor("reset"), addr, colors.GetColor("reset"))
+	// Say which model the sessions will use, and whether it was detected from
+	// the server rather than configured (requirement 050).
+	model := s.cfg.Model
+	if s.cfg.ModelAutoDetected {
+		model += fmt.Sprintf("%s (detected from %s)%s", colors.GetColor("dim"), s.cfg.APIEndpoint, colors.GetColor("reset"))
+	}
+	fmt.Printf("  %sModel: %s%s%s\n", colors.GetColor("cyan"), colors.GetColor("reset"), model, colors.GetColor("reset"))
 	fmt.Printf("  %sPress Ctrl+C to stop.%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
 	fmt.Println()
 

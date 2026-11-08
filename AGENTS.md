@@ -35,6 +35,7 @@ All requirements are in the `requirements/` folder, numbered sequentially:
 - **030-040**: Additional tools (patch, GitHub Copilot, git tools, goal mode, subagent)
 - **041-044**: Vision, todo, theme, and context dump/load features
 - **045-048**: Web UI and scheduled message features
+- **049-050**: Typewriter streaming and model auto-detection
 
 To find requirements for a feature:
 1. List requirements: `ls requirements/`
@@ -54,11 +55,19 @@ To find requirements for a feature:
 - Configuration parsing (env vars, CLI args, config file)
 - `Config` struct - All configuration options
 - Default values and validation
+- `ModelExplicit` - set when the model came from `--model`, `CODING_AGENT_MODEL`
+  or the config file; gates model auto-detection (requirement 050)
 
 ### inference/inference.go
 - LLM API communication
 - `InferenceClient` struct - API client
 - `StreamingCallback` - Real-time token streaming
+
+### inference/models.go
+- Model discovery from the server's model list (requirement 050)
+- `ListModels()` - `GET /v1/models` (endpoint-aware path, see `buildModelsURL()`)
+- `DetectModel()` - returns the single model the endpoint serves; refuses to
+  guess between several, so callers keep their configured default
 
 ### tools/tools.go
 - Tool executor implementation
@@ -156,7 +165,8 @@ The agent supports persisting conversation context to JSON files:
 Common environment variables:
 - `CODING_AGENT_API_ENDPOINT` - LLM API URL
 - `CODING_AGENT_API_KEY` - API key (optional)
-- `CODING_AGENT_MODEL` - Model name (default: llama3)
+- `CODING_AGENT_MODEL` - Model name (default: llama3; leave unset to auto-detect
+  the model from the server's model list - see requirement 050)
 - `CODING_AGENT_CONTEXT_SIZE` - Context window (default: 128000)
 - `CODING_AGENT_MAX_ITERATIONS` - Max iterations (default: 1000)
 

@@ -8,6 +8,7 @@ A minimal coding agent harness written in Go with a basic TUI supporting tool ca
 - **Tool Calling**: Support for bash, file read/write, line insertion, text replacement, file search, task tracking, and image viewing (vision) tools
 - **Read-Only Mode**: `--read-only` flag restricts the agent to read-only operations (only `read_file`, `read_lines`, `list_files`, `grep`, `git_log`, `git_show`, `git_diff`, and `view_image`)
 - **Streaming Inference**: Real-time token streaming for better UX
+- **Model Auto-Detection**: Skip `--model` and the agent asks the server which model it serves, then uses it — the common case of a local server with one model loaded. Startup shows which model is in use and where the name came from
 - **Typewriter Streaming**: Streamed tokens are buffered and released one letter at a time, paced so the buffer always drains within 0.1 seconds (`--no-typewriter` to disable)
 - **Context Management**: Automatic context compression when limits are approached
 - **Goal Mode**: Set a goal with `/goal` and the agent will automatically check if it's achieved
@@ -20,7 +21,7 @@ A minimal coding agent harness written in Go with a basic TUI supporting tool ca
 ### Prerequisites
 
 - Go 1.22 or higher
-- A running llama.cpp server or compatible OpenAI API endpoint
+- A running llama.cpp server or compatible OpenAI API endpoint (its model name is discovered automatically, so you do not need to know it)
 
 ### Building
 
@@ -43,7 +44,7 @@ Set up your environment variables:
 ```bash
 export CODING_AGENT_API_ENDPOINT="http://localhost:8080"
 export CODING_AGENT_API_KEY="your-api-key"  # Optional
-export CODING_AGENT_MODEL="llama3"
+export CODING_AGENT_MODEL="llama3"          # Optional: omit to detect it from the server
 export CODING_AGENT_CONTEXT_SIZE=128000
 export CODING_AGENT_MAX_ITERATIONS=1000
 export CODING_AGENT_TYPEWRITER=false   # print streamed tokens as they arrive
@@ -55,10 +56,38 @@ Or use a config file:
 # config.txt
 api_endpoint=http://localhost:8080
 api_key=your-api-key
-model=llama3
+# model= is optional; omit it to have the model detected from the server
 context_size=128000
 max_iterations=1000
 ```
+
+### Model Selection
+
+If no model is configured (`--model`, `CODING_AGENT_MODEL` or `model=` in the
+config file), the agent queries the server's model list at startup and uses the
+single model it reports — the usual case for a local server with one model
+loaded:
+
+```bash
+# Nothing to configure: the server's own model name is used and printed
+./coding-agent
+#   Model: qwen36-27b (detected from http://localhost:8080)
+
+# A named model is used verbatim and the model list is never queried
+./coding-agent --model gpt-4o
+```
+
+Notes:
+
+- **Several models are not guessed between.** If the endpoint offers more than
+  one (a hosted endpoint such as Copilot lists hundreds), the default is kept
+  and you are told to pass `--model`, rather than silently running the session
+  on an arbitrary model.
+- **A server that cannot be reached is not fatal.** Startup warns on stderr and
+  falls back to the `llama3` default, bounded by its own 10 second timeout.
+- **Subagents inherit the detected model**, so only the parent queries the
+  server.
+- `--version`, `--help` and `--list-tools` contact no server at all.
 
 ### Running Interactive Mode
 
@@ -198,6 +227,10 @@ coding-agent
 | `claude-sonnet-4` | 200k | Strong coding performance |
 | `o3-mini` | 128k | Reasoning model |
 
+> **Copilot needs `--model`.** Auto-detection (see [Model Selection](#model-selection))
+> only picks a model when the endpoint serves exactly one. Copilot lists many,
+> so name one explicitly.
+
 ### Configuration Methods
 
 **Environment Variables:**
@@ -323,6 +356,7 @@ Detailed specifications for all features are documented in the `requirements/` f
 - **043-todo-tool.md**: Todo tool for task tracking
 - **048-schedule-ping-tool.md**: Schedule tool for delivering messages to the LLM later
 - **049-typewriter-streaming.md**: Typewriter rendering of streamed output (buffered, one letter at a time, 0.1 s drain window)
+- **050-model-autodetection.md**: Model auto-detection from the server's model list when `--model` is not given
 
 ## Development
 

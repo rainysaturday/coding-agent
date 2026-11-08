@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coding-agent/harness/agent"
@@ -15,6 +18,57 @@ import (
 	"github.com/coding-agent/harness/tools"
 	"github.com/coding-agent/harness/tui"
 )
+
+// captureStderr runs fn with os.Stderr redirected and returns what it wrote.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+
+	fn()
+
+	w.Close()
+	var buf strings.Builder
+	io.Copy(&buf, r)
+	return buf.String()
+}
+
+// captureStdout runs fn with os.Stdout redirected and returns what it wrote.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+
+	fn()
+
+	w.Close()
+	var buf strings.Builder
+	io.Copy(&buf, r)
+	return buf.String()
+}
+
+// modelsEndpoint serves a fixed model listing and counts the requests it gets.
+func modelsEndpoint(t *testing.T, body string) (string, *atomic.Int32) {
+	t.Helper()
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &count
+}
 
 func TestExitCodeForError(t *testing.T) {
 	tests := []struct {
@@ -291,7 +345,7 @@ func TestDisplayVersion_Clean(t *testing.T) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	displayVersion()
+	displayVersion(config.DefaultConfig())
 
 	w.Close()
 	os.Stdout = oldStdout
@@ -329,7 +383,7 @@ func TestDisplayVersion_Dirty(t *testing.T) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	displayVersion()
+	displayVersion(config.DefaultConfig())
 
 	w.Close()
 	os.Stdout = oldStdout
@@ -369,7 +423,7 @@ func TestDisplayVersion_Unknown(t *testing.T) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	displayVersion()
+	displayVersion(config.DefaultConfig())
 
 	w.Close()
 	os.Stdout = oldStdout
@@ -725,5 +779,155 @@ func TestIsPromptExit(t *testing.T) {
 	// though it is an unrelated failure that merely mentions the word.
 	if isPromptExit(fmt.Errorf("context cancelled by timeout: %w", context.DeadlineExceeded)) {
 		t.Error("an error that only contains the word 'cancelled' is not a prompt exit")
+	}
+}
+
+// ===== Startup model detection (requirement 050) =====
+
+func TestResolveModelAtStartup_DetectsSingleModel(t *testing.T) {
+	endpoint, requests := modelsEndpoint(t, `{"object":"list","data":[{"id":"qwen36-27b"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+
+	resolveModelAtStartup(cfg)
+
+	if cfg.Model != "qwen36-27b" {
+		t.Errorf("expected the server's model to be adopted, got %q", cfg.Model)
+	}
+	if !cfg.ModelAutoDetected {
+		t.Error("a model taken from the server should be recorded as auto-detected")
+	}
+	if requests.Load() != 1 {
+		t.Errorf("expected exactly one model-list request, got %d", requests.Load())
+	}
+}
+
+func TestResolveModelAtStartup_ExplicitModelIsNeverOverridden(t *testing.T) {
+	endpoint, requests := modelsEndpoint(t, `{"data":[{"id":"server-model"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+	cfg.Model = "chosen-model"
+	cfg.ModelExplicit = true
+
+	resolveModelAtStartup(cfg)
+
+	if cfg.Model != "chosen-model" {
+		t.Errorf("a user-chosen model must survive startup detection, got %q", cfg.Model)
+	}
+	if cfg.ModelAutoDetected {
+		t.Error("ModelAutoDetected should stay false when the user chose the model")
+	}
+	if requests.Load() != 0 {
+		t.Errorf("a configured model must not trigger a model-list request, got %d", requests.Load())
+	}
+}
+
+func TestResolveModelAtStartup_UnreachableServerKeepsDefault(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = "http://127.0.0.1:1" // nothing is listening
+
+	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
+
+	if cfg.Model != "llama3" {
+		t.Errorf("an unreachable server must leave the default model, got %q", cfg.Model)
+	}
+	if cfg.ModelAutoDetected {
+		t.Error("nothing was detected, so ModelAutoDetected should be false")
+	}
+	for _, want := range []string{"Warning", "could not detect", "llama3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the fallback should be reported (%q missing), got: %s", want, out)
+		}
+	}
+}
+
+func TestResolveModelAtStartup_QuietSuppressesWarning(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = "http://127.0.0.1:1"
+	cfg.Quiet = true
+
+	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
+
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("--quiet should suppress the fallback notice, got: %q", out)
+	}
+}
+
+func TestResolveModelAtStartup_MultipleModelsKeepsDefault(t *testing.T) {
+	// Several models available means a guess could run the session on the wrong
+	// one, so the default is kept and the user is pointed at --model.
+	endpoint, _ := modelsEndpoint(t, `{"data":[{"id":"big"},{"id":"small"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+
+	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
+
+	if cfg.Model != "llama3" || cfg.ModelAutoDetected {
+		t.Errorf("an ambiguous listing must keep the default, got %q (auto=%v)", cfg.Model, cfg.ModelAutoDetected)
+	}
+	if !strings.Contains(out, "--model") {
+		t.Errorf("the notice should name the flag that resolves the ambiguity, got: %s", out)
+	}
+}
+
+func TestDetectedModelIsExportedToSubagents(t *testing.T) {
+	for _, name := range exportedEnvVars {
+		t.Setenv(name, "")
+	}
+
+	endpoint, _ := modelsEndpoint(t, `{"data":[{"id":"detected-for-subagents"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+
+	resolveModelAtStartup(cfg)
+	exportResolvedConfigToEnv(cfg)
+
+	if got := os.Getenv("CODING_AGENT_MODEL"); got != "detected-for-subagents" {
+		t.Errorf("subagents should inherit the detected model, got %q", got)
+	}
+}
+
+func TestModelNoticeLine(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Model = "qwen36-27b"
+	cfg.APIEndpoint = "http://localhost:8080"
+
+	if got := modelNoticeLine(cfg); got != "Model: qwen36-27b" {
+		t.Errorf("a configured model should be shown plainly, got %q", got)
+	}
+
+	cfg.ModelAutoDetected = true
+	got := modelNoticeLine(cfg)
+	if !strings.Contains(got, "qwen36-27b") || !strings.Contains(got, "detected from http://localhost:8080") {
+		t.Errorf("a detected model should name its source, got %q", got)
+	}
+}
+
+func TestDisplayVersion_ShowsDetectedModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Model = "qwen36-27b"
+	cfg.ModelAutoDetected = true
+	cfg.APIEndpoint = "http://localhost:8080"
+
+	out := captureStdout(t, func() { displayVersion(cfg) })
+
+	for _, want := range []string{"Model:", "qwen36-27b", "detected from"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("startup banner should show %q, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestDisplayVersion_ConfiguredModelIsNotClaimedAsDetected(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Model = "chosen-model"
+
+	out := captureStdout(t, func() { displayVersion(cfg) })
+
+	if !strings.Contains(out, "Model:") || !strings.Contains(out, "chosen-model") {
+		t.Errorf("startup banner should show the model, got:\n%s", out)
+	}
+	if strings.Contains(out, "detected") {
+		t.Errorf("a configured model must not be labelled as detected, got:\n%s", out)
 	}
 }

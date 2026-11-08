@@ -70,6 +70,14 @@ type Config struct {
 	MaxTokens   int
 	ContextSize int
 	Streaming   bool
+	// ModelExplicit records whether Model came from the user (--model,
+	// CODING_AGENT_MODEL or a config file) rather than from DefaultConfig.
+	// When it is false the model is resolved by asking the inference server for
+	// its model list at startup (requirement 050).
+	ModelExplicit bool
+	// ModelAutoDetected records that Model was obtained from the server's model
+	// list instead of being configured, so startup output can say so.
+	ModelAutoDetected bool
 
 	// API settings
 	APIEndpoint string
@@ -213,6 +221,7 @@ func ParseArgs(args []string) (*Config, error) {
 			}
 			i++
 			cfg.Model = args[i]
+			cfg.ModelExplicit = true
 		case "--temperature":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("--temperature requires an argument")
@@ -475,7 +484,12 @@ func loadConfigFile(path string, cfg *Config) error {
 
 		switch key {
 		case "model":
-			cfg.Model = value
+			// An empty `model=` is not a choice: keep the default and leave
+			// ModelExplicit false so startup model detection still applies.
+			if value != "" {
+				cfg.Model = value
+				cfg.ModelExplicit = true
+			}
 		case "temperature":
 			v, err := parseConfigFloat("config file", "temperature", value)
 			if err != nil {
@@ -607,6 +621,7 @@ func loadConfigFile(path string, cfg *Config) error {
 func loadEnv(cfg *Config) error {
 	if val := os.Getenv("CODING_AGENT_MODEL"); val != "" {
 		cfg.Model = val
+		cfg.ModelExplicit = true
 	}
 	if val := os.Getenv("CODING_AGENT_TEMPERATURE"); val != "" {
 		v, err := parseConfigFloat("environment", "CODING_AGENT_TEMPERATURE", val)

@@ -933,3 +933,109 @@ func TestParseArgs_ConfigFileBadTypewriterIsAnError(t *testing.T) {
 		t.Fatal("expected an error for a non-boolean typewriter value")
 	}
 }
+
+// ===== Model explicitness (requirement 050) =====
+//
+// Startup model detection must only kick in when the user did not name a
+// model. That hinges on knowing which of the four configuration layers last
+// wrote cfg.Model, so each layer is checked here.
+
+func TestDefaultConfigModelIsNotExplicit(t *testing.T) {
+	clearAgentEnv(t)
+	cfg := DefaultConfig()
+	if cfg.Model != "llama3" {
+		t.Errorf("expected the default model to stay llama3, got %q", cfg.Model)
+	}
+	if cfg.ModelExplicit {
+		t.Error("the built-in default must not count as a user choice")
+	}
+	if cfg.ModelAutoDetected {
+		t.Error("ModelAutoDetected should be false before startup detection runs")
+	}
+}
+
+func TestParseArgs_NoModelFlagLeavesModelImplicit(t *testing.T) {
+	clearAgentEnv(t)
+	cfg, err := ParseArgs([]string{"-p", "hi"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ModelExplicit {
+		t.Error("--model was not passed, so the model should stay implicit for detection")
+	}
+}
+
+func TestParseArgs_ModelFlagIsExplicit(t *testing.T) {
+	clearAgentEnv(t)
+	cfg, err := ParseArgs([]string{"--model", "qwen36-27b", "-p", "hi"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Model != "qwen36-27b" {
+		t.Errorf("expected qwen36-27b, got %q", cfg.Model)
+	}
+	if !cfg.ModelExplicit {
+		t.Error("--model should mark the model as user-chosen")
+	}
+}
+
+func TestParseArgs_ModelEnvIsExplicit(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("CODING_AGENT_MODEL", "env-model")
+	cfg, err := ParseArgs([]string{"-p", "hi"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Model != "env-model" || !cfg.ModelExplicit {
+		t.Errorf("expected env-model/explicit, got %q explicit=%v", cfg.Model, cfg.ModelExplicit)
+	}
+}
+
+func TestParseArgs_ModelConfigFileIsExplicit(t *testing.T) {
+	clearAgentEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.txt")
+	if err := os.WriteFile(path, []byte("model = file-model\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := ParseArgs([]string{"--config", path, "-p", "hi"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Model != "file-model" || !cfg.ModelExplicit {
+		t.Errorf("expected file-model/explicit, got %q explicit=%v", cfg.Model, cfg.ModelExplicit)
+	}
+}
+
+func TestParseArgs_EmptyModelInConfigFileStaysImplicit(t *testing.T) {
+	// `model=` with no value is not a choice: it must neither clobber the
+	// default nor suppress startup detection.
+	clearAgentEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.txt")
+	if err := os.WriteFile(path, []byte("model =\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := ParseArgs([]string{"--config", path, "-p", "hi"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Model != "llama3" {
+		t.Errorf("an empty model= should leave the default in place, got %q", cfg.Model)
+	}
+	if cfg.ModelExplicit {
+		t.Error("an empty model= must not count as a user choice")
+	}
+}
+
+func TestParseArgs_CLIModelOverridesEnvModel(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("CODING_AGENT_MODEL", "env-model")
+	cfg, err := ParseArgs([]string{"--model", "cli-model"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Model != "cli-model" || !cfg.ModelExplicit {
+		t.Errorf("expected the CLI flag to win, got %q explicit=%v", cfg.Model, cfg.ModelExplicit)
+	}
+}
