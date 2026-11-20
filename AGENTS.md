@@ -34,7 +34,8 @@ All requirements are in the `requirements/` folder, numbered sequentially:
 - **021-029**: Advanced features (versioning, one-shot mode, debug, environment info)
 - **030-040**: Additional tools (patch, GitHub Copilot, git tools, goal mode, subagent)
 - **041-044**: Vision, todo, theme, and context dump/load features
-- **045-048**: Web UI and scheduled message features
+- **045-048**: move_text tool, Agent Skills, scheduled message features
+             (046 web UI was removed - see that file)
 - **049-050**: Typewriter streaming and model auto-detection
 
 To find requirements for a feature:

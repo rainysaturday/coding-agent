@@ -40,8 +40,8 @@ type Agent struct {
 	maxIterations    int
 	streamCallback   StreamCallback
 	// streamInference controls whether the inference API is called in streaming
-	// mode. It is separate from streamCallback so a web session can forward
-	// tool notifications via the callback while keeping inference non-streaming
+	// mode. It is separate from streamCallback so a caller can forward tool
+	// notifications via the callback while keeping inference non-streaming
 	// (--no-stream), avoiding the stdout fallback (I-10).
 	streamInference     bool
 	contextSizeCallback ContextSizeCallback
@@ -146,9 +146,9 @@ type Result struct {
 }
 
 // ConversationMessage is a single message from the agent's context, suitable for
-// rendering by a client (e.g. the web UI) when reconnecting to an in-progress
-// or completed conversation. It is a read-only snapshot; fields are copies so
-// callers cannot mutate the agent's live context.
+// a client that renders or rehydrates an in-progress or completed conversation.
+// It is a read-only snapshot; fields are copies so callers cannot mutate the
+// agent's live context.
 type ConversationMessage struct {
 	Role      string
 	Content   string

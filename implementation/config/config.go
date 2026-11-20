@@ -95,12 +95,6 @@ type Config struct {
 	// Theme settings
 	Theme string
 
-	// Web UI settings
-	Web                   bool   // When true, start the web UI server instead of the terminal UI
-	WebAddr               string // Listen address for the web UI (default: 127.0.0.1)
-	WebPort               int    // Listen port for the web UI (default: 8080)
-	WebSessionIdleTimeout int    // Idle timeout for web sessions in seconds (0 disables reaping)
-
 	// Persona settings
 	Persona     string
 	SummaryOnly bool // When true, only output the final summary (used by subagents)
@@ -128,23 +122,20 @@ type Config struct {
 // DefaultConfig returns a config with default values.
 func DefaultConfig() *Config {
 	return &Config{
-		Model:                 "llama3",
-		Temperature:           nil,
-		MaxTokens:             64000,
-		ContextSize:           128000,
-		Streaming:             true,
-		Typewriter:            true,                    // streamed tokens animate unless disabled
-		InitialTokenTimeout:   24 * 60 * 60,            // 24 hours default
-		ConnectionTimeout:     24 * 60 * 60,            // 24 hours default
-		ReadTimeout:           24 * 60 * 60,            // 24 hours default
-		APIEndpoint:           "http://localhost:8080", // llama.cpp default
-		MaxIterations:         1000,                    // Default max iterations for loop protection
-		Debug:                 false,
-		DebugLog:              "debug.log",
-		WebAddr:               "127.0.0.1",
-		WebPort:               8080,
-		WebSessionIdleTimeout: 1800, // 30 minutes; 0 disables reaping
-		Skills:                true, // Skill discovery is on by default
+		Model:               "llama3",
+		Temperature:         nil,
+		MaxTokens:           64000,
+		ContextSize:         128000,
+		Streaming:           true,
+		Typewriter:          true,                    // streamed tokens animate unless disabled
+		InitialTokenTimeout: 24 * 60 * 60,            // 24 hours default
+		ConnectionTimeout:   24 * 60 * 60,            // 24 hours default
+		ReadTimeout:         24 * 60 * 60,            // 24 hours default
+		APIEndpoint:         "http://localhost:8080", // llama.cpp default
+		MaxIterations:       1000,                    // Default max iterations for loop protection
+		Debug:               false,
+		DebugLog:            "debug.log",
+		Skills:              true, // Skill discovery is on by default
 	}
 }
 
@@ -363,34 +354,6 @@ func ParseArgs(args []string) (*Config, error) {
 			}
 		case "--list-tools":
 			cfg.ListTools = true
-		case "--web":
-			cfg.Web = true
-		case "--web-addr":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("--web-addr requires an argument")
-			}
-			i++
-			cfg.WebAddr = args[i]
-		case "--web-port":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("--web-port requires an argument")
-			}
-			i++
-			webPort, err := strconv.Atoi(args[i])
-			if err != nil {
-				return nil, fmt.Errorf("invalid web-port: %v", err)
-			}
-			cfg.WebPort = webPort
-		case "--web-session-idle-timeout":
-			if i+1 >= len(args) {
-				return nil, fmt.Errorf("--web-session-idle-timeout requires an argument")
-			}
-			i++
-			idleTimeout, err := strconv.Atoi(args[i])
-			if err != nil {
-				return nil, fmt.Errorf("invalid web-session-idle-timeout: %v", err)
-			}
-			cfg.WebSessionIdleTimeout = idleTimeout
 		case "--skills":
 			cfg.Skills = true
 		case "--no-skills":
@@ -595,20 +558,6 @@ func loadConfigFile(path string, cfg *Config) error {
 			for j, t := range cfg.Tools {
 				cfg.Tools[j] = strings.TrimSpace(t)
 			}
-		case "web":
-			v, err := parseConfigBool("config file", "web", value)
-			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
-			cfg.Web = v
-		case "web_addr":
-			cfg.WebAddr = value
-		case "web_port":
-			v, err := parseConfigInt("config file", "web_port", value)
-			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
-			cfg.WebPort = v
 		default:
 			fmt.Fprintf(os.Stderr, "Warning: unknown config key '%s' in config file\n", key)
 		}
@@ -762,31 +711,6 @@ func loadEnv(cfg *Config) error {
 			cfg.Tools[j] = strings.TrimSpace(t)
 		}
 	}
-	// Web UI settings via environment variables
-	if val := os.Getenv("CODING_AGENT_WEB"); val != "" {
-		v, err := parseConfigBool("environment", "CODING_AGENT_WEB", val)
-		if err != nil {
-			return err
-		}
-		cfg.Web = v
-	}
-	if val := os.Getenv("CODING_AGENT_WEB_ADDR"); val != "" {
-		cfg.WebAddr = val
-	}
-	if val := os.Getenv("CODING_AGENT_WEB_PORT"); val != "" {
-		v, err := parseConfigInt("environment", "CODING_AGENT_WEB_PORT", val)
-		if err != nil {
-			return err
-		}
-		cfg.WebPort = v
-	}
-	if val := os.Getenv("CODING_AGENT_WEB_SESSION_IDLE_TIMEOUT"); val != "" {
-		v, err := parseConfigInt("environment", "CODING_AGENT_WEB_SESSION_IDLE_TIMEOUT", val)
-		if err != nil {
-			return err
-		}
-		cfg.WebSessionIdleTimeout = v
-	}
 	// Skills settings via environment variables
 	if val := os.Getenv("CODING_AGENT_SKILLS"); val != "" {
 		v, err := parseConfigBool("environment", "CODING_AGENT_SKILLS", val)
@@ -833,12 +757,6 @@ func (c *Config) Validate() error {
 	}
 	if c.ReadTimeout != 0 && c.ReadTimeout < 10 {
 		return fmt.Errorf("read timeout must be at least 10 seconds")
-	}
-	if c.WebPort < 1 || c.WebPort > 65535 {
-		return fmt.Errorf("web port must be between 1 and 65535")
-	}
-	if c.WebSessionIdleTimeout < 0 {
-		return fmt.Errorf("web session idle timeout must be >= 0 seconds")
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ import (
 )
 
 // ScheduledDelivery describes a scheduled message that fired and was injected
-// into the conversation. It is a snapshot handed to front-ends (TUI, web UI).
+// into the conversation. It is a snapshot handed to the TUI.
 type ScheduledDelivery struct {
 	ID        int       `json:"id"`
 	Name      string    `json:"name,omitempty"`
@@ -138,7 +138,7 @@ func (a *Agent) noteRunEnd() {
 // StartScheduleScheduler starts the background scheduler that delivers due
 // scheduled messages. It is a no-op when the scheduler is already running.
 // One-shot (non-interactive) sessions never start it, so a scheduled message
-// can only fire in an interactive or web session.
+// can only fire in an interactive session.
 func (a *Agent) StartScheduleScheduler() {
 	a.mu.Lock()
 	if a.scheduleStop != nil {

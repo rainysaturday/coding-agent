@@ -32,7 +32,7 @@ func TestRunStream(t *testing.T) {
 }
 
 // TestRun_NonStreamingWithCallback_DoesNotForceStreamingInference verifies
-// that a web session which installs a notification callback (for tool cards)
+// that a caller which installs a notification callback (for tool cards)
 // while running in --no-stream mode still uses non-streaming inference and
 // does not leak status lines to stdout (I-10). The mock serves a single,
 // non-SSE JSON completion on each request, which the streaming parser would

@@ -11,7 +11,7 @@ Schedules can be one-shot ("in 10 minutes", "at 2026-05-01 09:00") or recurring
 immediately: the tool call never blocks until the fire time.
 
 Both the LLM and the user can list, remove, pause, resume and clear schedules.
-Every delivered message is visible to the user (TUI and web UI) and is logged in
+Every delivered message is visible to the user (TUI) and is logged in
 the conversation context like any other message. The run it triggers is reported
 like any other run: the model's answer is streamed when streaming is enabled and
 printed when it is not, and the prompt bar is restored afterwards. The number of
@@ -29,7 +29,7 @@ active schedules is shown as a counter on the prompt bar.
 - [x] `clear` action removes all schedules
 - [x] Invalid parameters return clear error messages and are counted as failed tool calls
 - [x] When a schedule fires, its message is appended to the agent context as a `user` message, labelled as scheduled
-- [x] A fired message is visible to the user (TUI/web UI) with a distinct notification line
+- [x] A fired message is visible to the user (TUI) with a distinct notification line
 - [x] A fired message is written to the debug log as a user message
 - [x] The reply to a fired message is shown to the user in both streaming and
       non-streaming modes, without being duplicated, and the prompt bar is
@@ -38,7 +38,7 @@ active schedules is shown as a counter on the prompt bar.
 - [x] Recurring schedules re-arm automatically; one-shot schedules are removed after delivery
 - [x] `limit` optionally bounds the number of deliveries of a recurring schedule
 - [x] The user can manage schedules with the `/schedule` slash command (same actions as the tool)
-- [x] The number of active schedules is displayed on the prompt bar (TUI) and in the web UI status bar
+- [x] The number of active schedules is displayed on the prompt bar (TUI)
 - [x] The schedule count is included in `/stats` output
 - [x] In read-only mode, `list`, `remove` and `clear` are allowed; `add`, `pause` and `resume` are blocked
 - [x] Schedules are session-local in-memory state (no persistence, no external processes/crontab)
@@ -195,8 +195,6 @@ Schedules are session-local state, mirroring the `todo` tool:
   - `/schedule remove 2`, `/schedule pause 2`, `/schedule resume 2`, `/schedule clear`
 - **TUI**: delivered messages are printed in a distinct color; if the user is
   mid-typing, the prompt line (including the counter) is redrawn.
-- **Web UI**: the status bar shows `Schedules: N`, delivered messages render as a
-  "Scheduled" block, and `/schedule ...` works as a slash command.
 - **`/stats`**: shows the active schedule count.
 
 ## Scheduling Notes
@@ -217,4 +215,4 @@ Schedules are session-local state, mirroring the `todo` tool:
 - `agent/schedule.go`: scheduler goroutine, delivery into context, run gate,
   UI hooks (`ScheduleHooks`), `ScheduleCount`.
 - `tui/tui.go`: prompt-bar counter, schedule chunk coloring, prompt redraw.
-- `main.go` / `webui`: slash command, scheduler lifecycle, counter display.
+- `main.go`: slash command, scheduler lifecycle, counter display.

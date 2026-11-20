@@ -1,95 +1,71 @@
-# Requirement 046: Web UI
+# Requirement 046: Web UI — **REMOVED**
 
-## Description
-The coding agent must provide an optional **Web UI** that lets a user perform the
-same interactions available in the terminal TUI from a browser. The web UI must be
-visually polished and must satisfy the project's **zero external dependencies**
-constraint (Requirement 024): stdlib-only Go backend and dependency-free embedded
-frontend assets.
+> **Status: Withdrawn.** The web UI was removed from the codebase and is no
+> longer a requirement. This file is kept as a decision record only; it must not
+> be read as a specification to implement. Re-introducing a browser front end
+> requires a new requirement, re-approved on its own merits.
 
-## Motivation
-- Provide an accessible, graphical alternative to the terminal TUI for interactive use.
-- Allow the same prompts, streaming output, tool-call visibility, slash commands,
-  context monitoring, and cancellation the terminal UI already supports.
+## What was removed
 
-## Acceptance Criteria
-- [x] A `--web` flag starts the web UI server instead of the terminal UI.
-- [x] The web UI supports entering a prompt and streams assistant tokens live.
-- [x] Reasoning, goal-mode, and normal content are visually distinct (mirroring the TUI's
-      dim reasoning and magenta goal/compression styling).
-- [x] Tool calls are shown as live-updating cards with the tool name and parameters.
-- [x] The context-size indicator is displayed with the same warning levels as the TUI
-      (green → yellow → red as usage rises).
-- [x] Runtime statistics are available (tokens, tokens/second, tool calls, failed calls,
-      iterations, compressions, uptime) — via `/stats` and a live panel.
-- [x] Input history navigation is supported (Up/Down arrows) and persists across refresh.
-- [x] The current operation can be cancelled (Cancel button).
-- [x] The following slash commands work and match TUI behavior:
-      `/stats`, `/clear`, `/clear-history`, `/read-only`, `/compress`, `/goal <text>`,
-      `/goal-off`, `/dump`.
-- [x] Theme support matches the `colors` package themes (dark, light, solarized,
-      gruvbox, darkula) via CSS variables.
-- [x] Backend uses **only Go standard library** (`net/http`, `encoding/json`, `embed`).
-      No websocket library, no router, no HTTP framework.
-- [x] Frontend uses **only embedded vanilla HTML/CSS/JS**. No CDN, no npm/node build
-      step, no external fonts or icon libraries.
-- [x] The server binds to `127.0.0.1` by default.
-- [x] `go mod tidy` keeps go.mod free of any new external dependencies.
-- [x] `go build`, `go vet`, `go test` all pass; the project builds offline.
+The optional browser front end (`--web`) exposed the same interactions as the
+terminal TUI from a browser: prompt entry with live token streaming, tool-call
+cards, the context-size indicator, runtime statistics, input history,
+cancellation, slash commands, and theme selection.
 
-## Design Summary
+Removed components:
 
-### CLI Flags
-```
---web              Start the web UI server instead of the terminal UI
---web-addr <host>  Listen address (default: 127.0.0.1)
---web-port <port>  Listen port (default: 8080)
-```
+- `implementation/webui/` — the whole package: `server.go` (HTTP routing,
+  same-origin guard), `session.go` (per-session agent state and run mutex),
+  `handlers.go` (REST + SSE handlers), `events.go` (event types), `sse.go`
+  (Server-Sent Events writer), `static.go` (`go:embed` loader).
+- `implementation/webui/static/` — the embedded dependency-free frontend:
+  `index.html`, `app.js`, `styles.css`.
+- Its tests: `webui_test.go`, `sse_test.go`, `security_test.go`,
+  `schedule_test.go`.
+- CLI flags `--web`, `--web-addr`, `--web-port`,
+  `--web-session-idle-timeout`.
+- Config fields `Web`, `WebAddr`, `WebPort`, `WebSessionIdleTimeout`; the
+  `web`, `web_addr`, `web_port` config-file keys; and the
+  `CODING_AGENT_WEB`, `CODING_AGENT_WEB_ADDR`, `CODING_AGENT_WEB_PORT`,
+  `CODING_AGENT_WEB_SESSION_IDLE_TIMEOUT` environment variables.
+- `runWebMode()` and the web-mode dispatch in `main.go`.
 
-### Transport
-- Streaming output from the agent to the browser uses **Server-Sent Events (SSE)**
-  implemented with stdlib `net/http` + `http.Flusher`. SSE is one-way
-  (server → client), which is sufficient: the agent pushes tokens to the browser,
-  while the browser sends discrete commands (prompt, slash command, cancel) via
-  `fetch()` POST requests. No WebSocket library is used, preserving the
-  zero-dependency constraint.
+## Rationale
 
-### API Endpoints
-| Endpoint | Method | Purpose |
-|---|---|---|
-| `/` | GET | Serve the embedded single-page app |
-| `/assets/*` | GET | Serve embedded JS/CSS |
-| `/api/chat` | POST | Send a prompt / run the agent |
-| `/api/events` | GET | SSE stream of chunks, results, stats, state, errors |
-| `/api/command` | POST | Slash commands (`/stats`, `/clear`, `/goal`, …) |
-| `/api/cancel` | POST | Cancel the current operation |
-| `/api/state` | GET | Current context size, read-only, goal, stats |
+The project is a *minimal* harness (Requirement 024) and the TUI already covers
+every interaction the web UI offered. Carrying a second front end meant a
+parallel implementation of prompt input, streaming, tool feedback, context
+display, statistics, history, cancellation, slash commands, and theming that all
+had to be kept in step with the TUI by hand. That duplicated surface was judged
+not worth its ongoing maintenance cost.
 
-### Session Model
-- One `*agent.Agent` per session, created lazily from the resolved config.
-- A per-session run mutex serializes agent runs (the agent is not safe for concurrent
-  runs; this mirrors the single-threaded TUI loop).
-- Sessions are GC'd after an idle timeout to bound memory.
+An earlier code review of the tree (deleted from the repo; recover it with
+`git log --all --oneline -- review.md` then `git show <commit>:review.md`)
+recorded the same pressure: the package was the source of several findings — a
+leaked session broadcast closure, unsynchronised theme globals reachable from
+web handlers, and an unguarded SSE keep-alive goroutine.
 
-### Security
-- Binds to `127.0.0.1` by default. Binding to a non-loopback address with
-  `--web-addr` exposes the agent (which can execute tools) to the network and is
-  intended for trusted environments only.
+## Consequences
 
-## Implementation Guidelines (Allowed — Stdlib Only)
-```go
-import "net/http"          // HTTP server
-import "encoding/json"     // JSON serialization
-import "embed"             // embed static frontend assets
-import "net/http/httptest" // tests
-```
+- The TUI in `implementation/tui/` is the only interactive front end.
+- `--web` now fails fast with `unknown flag: --web` rather than silently
+  starting the terminal UI.
+- Requirement 024 (zero external dependencies) is unaffected and easier to hold:
+  no HTTP server, router, or websocket library is needed at all.
+- Requirement 048 (scheduled messages), 042 (themes), 003 (statistics), 019
+  (history) and 020 (cancellation) are now specified against the TUI only.
+- `agent.Agent.GetConversation()` and the `agent.ConversationMessage` snapshot
+  type survive, but their only production caller was the web UI's session
+  rehydration; they are now exercised by tests alone and are candidates for
+  future removal.
+
+## Recovery
+
+The implementation is intact in git history before the removal commit
+(`git log --diff-filter=D -- implementation/webui`).
 
 ## Related Requirements
-- **024-zero-external-dependencies.md**: the web UI must not add external dependencies.
-- **002-tui-input-prompt.md**: input handling parity.
-- **017-tui-tool-feedback.md**: tool-call visibility parity.
-- **021-tui-context-size-display.md**: context-size indicator parity.
-- **003-runtime-statistics.md**: statistics parity.
-- **019-tui-history-navigation.md**: input history parity.
-- **020-tui-ctrl-c-cancellation.md**: cancellation parity.
-- **042-theme-support.md**: theme parity.
+
+- **024-zero-external-dependencies.md**: the constraint this feature had to work
+  within, and the one the removal makes easier to maintain.
+- **002-tui-input-prompt.md**: the surviving front end.

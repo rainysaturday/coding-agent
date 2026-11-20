@@ -27,7 +27,6 @@ import (
 	"github.com/coding-agent/harness/inference"
 	"github.com/coding-agent/harness/tools"
 	"github.com/coding-agent/harness/tui"
-	"github.com/coding-agent/harness/webui"
 )
 
 // Version information injected at build time
@@ -122,16 +121,6 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%sError: %v%s\n", colors.GetColor("red"), err, colors.GetColor("reset"))
 			os.Exit(exitCodeForError(err))
-		}
-		os.Exit(0)
-	}
-
-	// Web UI mode
-	if cfg.Web {
-		err = runWebMode(cfg)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%sError: %v%s\n", colors.GetColor("red"), err, colors.GetColor("reset"))
-			os.Exit(1)
 		}
 		os.Exit(0)
 	}
@@ -252,16 +241,6 @@ func exportResolvedConfigToEnv(cfg *config.Config) {
 	// goal mode, so exporting it would make every subagent silently adopt the
 	// parent's goal and start its own goal loop on top of the task it was asked
 	// to do.
-	// Web UI settings
-	if cfg.Web {
-		os.Setenv("CODING_AGENT_WEB", "true")
-	}
-	if cfg.WebAddr != "" {
-		os.Setenv("CODING_AGENT_WEB_ADDR", cfg.WebAddr)
-	}
-	if cfg.WebPort > 0 {
-		os.Setenv("CODING_AGENT_WEB_PORT", strconv.Itoa(cfg.WebPort))
-	}
 	// Skills settings
 	os.Setenv("CODING_AGENT_SKILLS", strconv.FormatBool(cfg.Skills))
 	if len(cfg.SkillsDirs) > 0 {
@@ -351,9 +330,6 @@ func displayHelp() {
 	fmt.Println("  -v, --version            Show version information")
 	fmt.Println("      --tools string       Comma-separated list of tool names to make available (overrides defaults for the mode)")
 	fmt.Println("      --list-tools          List available tools and exit")
-	fmt.Println("      --web                Start the web UI server instead of the terminal UI")
-	fmt.Println("      --web-addr string    Web UI listen address (default: \"127.0.0.1\")")
-	fmt.Println("      --web-port int       Web UI listen port (default: 8080)")
 	fmt.Println("      --skills              Enable Agent Skills discovery (default: on)")
 	fmt.Println("      --no-skills           Disable Agent Skills discovery")
 	fmt.Println("      --skills-dir path     Add a custom skill search directory (repeatable)")
@@ -1139,26 +1115,4 @@ func runInteractiveMode(cfg *config.Config) error {
 
 		// Loop continues, but wg.Wait() at top will block until done
 	}
-}
-
-// runWebMode starts the web UI server and blocks until it is shut down.
-// It serves the embedded web UI over the existing agent packages. Per-session
-// agents are created lazily by the session manager (which loads any --load
-// context file and applies --goal on creation). Graceful shutdown is handled
-// on SIGINT/SIGTERM.
-func runWebMode(cfg *config.Config) error {
-	// Create the web UI server.
-	server := webui.NewServer(cfg)
-
-	// Graceful shutdown on SIGINT/SIGTERM.
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-	}()
-
-	return server.Serve()
 }

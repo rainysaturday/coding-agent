@@ -72,7 +72,7 @@ because the hardcoded `llama3` does not exist on that server.
 - [x] The query is bounded by its own timeout, so a dead endpoint costs seconds
       at startup, not the 24-hour chat timeout
 - [x] The detected model is exported to subagents, which then skip detection
-- [x] The interactive and web banners show the model and label it as detected
+- [x] The interactive banner shows the model and labels it as detected
 - [x] One-shot mode stays pipe-clean; only `--verbose` prints a notice, to stderr
 - [x] `--quiet` suppresses the fallback warning
 - [x] `--version` / `--help` / `--list-tools` contact no server
