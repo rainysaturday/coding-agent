@@ -20,14 +20,18 @@ because the hardcoded `llama3` does not exist on that server.
    a `model=` line in the config file is used verbatim. The model list is never
    queried, so a configured setup pays no startup request.
 2. **Otherwise ask the server.** `GET <endpoint>/v1/models` — the OpenAI
-   convention — and use the single model it reports.
+   convention — and use what it reports (behaviour 3 covers several).
    The path follows the same endpoint rules as chat requests: `/models` for
    GitHub Copilot, `/inference/models` for GitHub Models, `/v1/models` for
    everything else (a configured endpoint ending in `/v1` is not doubled).
-3. **Ambiguity is refused, not guessed.** If the server lists several models,
-   picking one could silently run the entire session on the wrong model (a
-   hosted endpoint such as Copilot lists hundreds). The configured default is
-   kept and the user is told to pass `--model`, with the alternatives named.
+3. **Several models: the first is used, and the choice is announced.** A
+   listing of more than one (a hosted endpoint such as Copilot, or a local
+   server with several models loaded) no longer blocks startup: the first id the
+   server reports is used, in the server's own order. Because that is a guess
+   made on the user's behalf, startup must say so on stderr — naming the chosen
+   model, how many were on offer, the other candidates, and the `--model` flag
+   that overrides the pick. A long listing is collapsed rather than dumped in
+   full, since Copilot lists hundreds.
 4. **Failure is not fatal.** An unreachable endpoint, a non-2xx answer, a
    missing `/v1/models` route or an unparseable body all produce a warning on
    stderr and the configured default, which is exactly the pre-existing
@@ -37,16 +41,33 @@ because the hardcoded `llama3` does not exist on that server.
    configuration is exported to `CODING_AGENT_*`, so spawned subagents receive
    the detected name through `CODING_AGENT_MODEL` and do not re-query.
 
+## Design Change: ambiguity now picks the first
+
+Behaviour 3 originally **refused** to choose between several models and kept the
+`llama3` default, on the grounds that a guess could run a whole session on the
+wrong model. That was reversed deliberately: refusing to start is unhelpful when
+the user just wants to talk to whatever the endpoint offers, and the fallback it
+chose — the hardcoded `llama3` — is itself a guess, and usually a worse one than
+the first id the server actually reported.
+
+The remaining hazard is that "first" on a large catalog (GitHub Copilot, GitHub
+Models) is an arbitrary model, not a sensible default. It is not removed; it is
+made loud: the `Note:` line on stderr names the count, the chosen model and the
+other candidates, and the Copilot documentation tells users to name a model
+explicitly. Anyone who cares passes `--model`, which still short-circuits the
+query entirely.
+
 ## User Interface
 - **Interactive**: the startup banner gains a `Model:` row, annotated when the
   name was detected — `Model: qwen36-27b (detected from http://localhost:8080)`.
-- **Web UI**: the launch banner gains the same `Model:` row, and the state
-  event sent to the browser already carries `cfg.Model`, so it shows the
-  detected name without further changes.
 - **One-shot (`-p`)**: output is routinely piped, so nothing extra is printed
   unless `--verbose` is given, when a `Model: ... (detected from ...)` line is
   written to **stderr**.
-- **`--quiet`** suppresses the fallback warning too.
+- **Ambiguous listing**: when the server offered several models, a
+  `Note: server at ... offers N models; using the first (X); other candidates:
+  ...` line is written to **stderr** so the arbitrary pick is never silent.
+  Suppressed by `--quiet`.
+- **`--quiet`** suppresses the fallback warning and the ambiguity notice.
 - `--version`, `--help` and `--list-tools` stay offline: they exit before any
   model query.
 
@@ -63,10 +84,13 @@ because the hardcoded `llama3` does not exist on that server.
       (Copilot), `/inference/models` (GitHub Models), with no doubled `/v1`
 - [x] The API key is sent to the models endpoint, and Copilot-specific headers
       are included there as well
-- [x] Several reported models are not guessed between: the default is kept and
-      the warning names the alternatives and the `--model` flag
-- [x] A long listing is collapsed in the warning (Copilot lists hundreds) rather
+- [x] Several reported models no longer block startup: the first is adopted, in
+      the server's own order, and the notice names the count, the chosen model,
+      the other candidates and the `--model` flag
+- [x] A long listing is collapsed in the notice (Copilot lists hundreds) rather
       than dumped in full
+- [x] `--quiet` suppresses the ambiguity notice but still adopts the first model
+- [x] A single reported model produces no ambiguity notice at all
 - [x] An unreachable, erroring or non-conforming endpoint warns and falls back
       to the default instead of failing startup
 - [x] The query is bounded by its own timeout, so a dead endpoint costs seconds
@@ -88,9 +112,11 @@ because the hardcoded `llama3` does not exist on that server.
   strings, which some servers answer with instead. The body is read through a
   `LimitReader`, so an endpoint that replies with a huge payload on every path
   cannot balloon startup memory.
-- `DetectModel(cfg)` is the policy layer: exactly one id is returned, anything
-  else is an error explaining why, so the caller's fallback is always the
-  documented one.
+- `DetectModel(cfg)` is the policy layer. It returns the chosen id, a note that
+  is empty unless the choice was made from several candidates, and an error only
+  when nothing could be determined — so the caller's fallback is always the
+  documented one. Keeping the note's wording here means the candidate list is
+  rendered where the collapsing rules live.
 
 `resolveModelAtStartup(cfg)` in `main.go` is the only caller. It runs after the
 `--version`/`--help`/`--list-tools` exits and before `exportResolvedConfigToEnv`,

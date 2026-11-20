@@ -852,20 +852,53 @@ func TestResolveModelAtStartup_QuietSuppressesWarning(t *testing.T) {
 	}
 }
 
-func TestResolveModelAtStartup_MultipleModelsKeepsDefault(t *testing.T) {
-	// Several models available means a guess could run the session on the wrong
-	// one, so the default is kept and the user is pointed at --model.
+func TestResolveModelAtStartup_MultipleModelsPicksTheFirst(t *testing.T) {
+	// Several models no longer block startup: the first is adopted and the pick
+	// is announced, rather than silently running on an arbitrary model.
 	endpoint, _ := modelsEndpoint(t, `{"data":[{"id":"big"},{"id":"small"}]}`)
 	cfg := config.DefaultConfig()
 	cfg.APIEndpoint = endpoint
 
 	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
 
-	if cfg.Model != "llama3" || cfg.ModelAutoDetected {
-		t.Errorf("an ambiguous listing must keep the default, got %q (auto=%v)", cfg.Model, cfg.ModelAutoDetected)
+	if cfg.Model != "big" {
+		t.Errorf("an ambiguous listing should adopt the first model, got %q", cfg.Model)
 	}
-	if !strings.Contains(out, "--model") {
-		t.Errorf("the notice should name the flag that resolves the ambiguity, got: %s", out)
+	if !cfg.ModelAutoDetected {
+		t.Error("the name still came from the server, so it should count as auto-detected")
+	}
+	for _, want := range []string{"2 models", "big", "small", "--model"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the notice should mention %q, got: %s", want, out)
+		}
+	}
+}
+
+func TestResolveModelAtStartup_SingleModelPrintsNoAmbiguityNote(t *testing.T) {
+	endpoint, _ := modelsEndpoint(t, `{"data":[{"id":"only-model"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+
+	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
+
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("nothing was chosen on the user's behalf, so stderr should be clean, got: %q", out)
+	}
+}
+
+func TestResolveModelAtStartup_QuietSuppressesAmbiguityNote(t *testing.T) {
+	endpoint, _ := modelsEndpoint(t, `{"data":[{"id":"big"},{"id":"small"}]}`)
+	cfg := config.DefaultConfig()
+	cfg.APIEndpoint = endpoint
+	cfg.Quiet = true
+
+	out := captureStderr(t, func() { resolveModelAtStartup(cfg) })
+
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("--quiet should suppress the ambiguity notice, got: %q", out)
+	}
+	if cfg.Model != "big" {
+		t.Errorf("--quiet should still adopt the first model, got %q", cfg.Model)
 	}
 }
 

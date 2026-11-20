@@ -137,7 +137,8 @@ func main() {
 // named one (--model, CODING_AGENT_MODEL or a config file) that name is kept
 // untouched; otherwise the inference server is asked which model it serves,
 // which is the common case of a local server with a single model loaded
-// (requirement 050).
+// (requirement 050). Several reported models no longer block startup: the first
+// is used and the choice is announced on stderr.
 //
 // Failing to reach the server is deliberately not fatal: the configured default
 // is kept and the reason is reported on stderr, so a server that is still
@@ -148,7 +149,7 @@ func resolveModelAtStartup(cfg *config.Config) {
 		return
 	}
 
-	model, err := inference.DetectModel(cfg)
+	model, note, err := inference.DetectModel(cfg)
 	if err != nil {
 		cfg.ModelAutoDetected = false
 		if !cfg.Quiet {
@@ -158,6 +159,13 @@ func resolveModelAtStartup(cfg *config.Config) {
 				colors.GetColor("dim"), cfg.Model, colors.GetColor("reset"))
 		}
 		return
+	}
+
+	// The server offered more than one model and the first was taken on the
+	// user's behalf. The name still came from the server, so it stays labelled
+	// as detected, but say plainly that the pick was arbitrary.
+	if note != "" && !cfg.Quiet {
+		fmt.Fprintf(os.Stderr, "%sNote: %s%s\n", colors.GetColor("yellow"), note, colors.GetColor("reset"))
 	}
 
 	cfg.Model = model

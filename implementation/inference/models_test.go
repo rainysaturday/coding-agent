@@ -246,18 +246,21 @@ func TestListModels_ContextCancelled(t *testing.T) {
 func TestDetectModel_SingleModelIsUsed(t *testing.T) {
 	srv, _ := modelsServer(t, http.StatusOK, modelListingBody("qwen36-27b"))
 
-	model, err := DetectModel(modelsConfig(srv.URL))
+	model, note, err := DetectModel(modelsConfig(srv.URL))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if model != "qwen36-27b" {
 		t.Errorf("expected qwen36-27b, got %q", model)
 	}
+	if note != "" {
+		t.Errorf("a single model leaves nothing to choose, so no note is expected, got %q", note)
+	}
 }
 
 func TestDetectModel_WhitespaceStripped(t *testing.T) {
 	srv, _ := modelsServer(t, http.StatusOK, modelListingBody("  deepseek-r1  "))
-	model, err := DetectModel(modelsConfig(srv.URL))
+	model, _, err := DetectModel(modelsConfig(srv.URL))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -269,18 +272,21 @@ func TestDetectModel_WhitespaceStripped(t *testing.T) {
 func TestDetectModel_BlankEntriesIgnored(t *testing.T) {
 	// A blank entry alongside a real one is still an unambiguous single model.
 	srv, _ := modelsServer(t, http.StatusOK, `{"data":[{"id":"   "},{"id":"real-model"}]}`)
-	model, err := DetectModel(modelsConfig(srv.URL))
+	model, note, err := DetectModel(modelsConfig(srv.URL))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if model != "real-model" {
 		t.Errorf("expected real-model, got %q", model)
 	}
+	if note != "" {
+		t.Errorf("blank entries must not count as candidates, so no note is expected, got %q", note)
+	}
 }
 
 func TestDetectModel_NoModels(t *testing.T) {
 	srv, _ := modelsServer(t, http.StatusOK, `{"object":"list","data":[]}`)
-	_, err := DetectModel(modelsConfig(srv.URL))
+	_, _, err := DetectModel(modelsConfig(srv.URL))
 	if err == nil {
 		t.Fatal("expected an error when the server lists no models")
 	}
@@ -289,18 +295,33 @@ func TestDetectModel_NoModels(t *testing.T) {
 	}
 }
 
-func TestDetectModel_MultipleModelsIsAnError(t *testing.T) {
-	// Guessing between several models could silently run the whole session on
-	// the wrong one, so the caller must be told to choose.
+func TestDetectModel_MultipleModelsPicksTheFirst(t *testing.T) {
+	// Several candidates no longer block startup: the first is used, and the
+	// note says the pick was arbitrary and names what else was on offer.
 	srv, _ := modelsServer(t, http.StatusOK, modelListingBody("big-model", "small-model"))
-	_, err := DetectModel(modelsConfig(srv.URL))
-	if err == nil {
-		t.Fatal("expected an error when the server offers several models")
+	model, note, err := DetectModel(modelsConfig(srv.URL))
+	if err != nil {
+		t.Fatalf("several models must not be an error, got: %v", err)
+	}
+	if model != "big-model" {
+		t.Errorf("expected the first listed model big-model, got %q", model)
 	}
 	for _, want := range []string{"2 models", "big-model", "small-model", "--model"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error should mention %q, got: %v", want, err)
+		if !strings.Contains(note, want) {
+			t.Errorf("note should mention %q, got: %q", want, note)
 		}
+	}
+}
+
+func TestDetectModel_MultipleModelsOrderIsPreserved(t *testing.T) {
+	// The choice is the server's order, not an alphabetical or "best" guess.
+	srv, _ := modelsServer(t, http.StatusOK, modelListingBody("zeta", "alpha", "middle"))
+	model, _, err := DetectModel(modelsConfig(srv.URL))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if model != "zeta" {
+		t.Errorf("expected the first listed model zeta, got %q", model)
 	}
 }
 
@@ -309,7 +330,7 @@ func TestDetectModel_UnreachableServer(t *testing.T) {
 	addr := srv.URL
 	srv.Close() // nothing is listening any more
 
-	if _, err := DetectModel(modelsConfig(addr)); err == nil {
+	if _, _, err := DetectModel(modelsConfig(addr)); err == nil {
 		t.Fatal("expected an error when the endpoint is unreachable")
 	}
 }
@@ -317,7 +338,7 @@ func TestDetectModel_UnreachableServer(t *testing.T) {
 func TestDetectModel_ListNotImplemented(t *testing.T) {
 	// A server with no /v1/models must produce an error, not a hang or a panic.
 	srv, _ := modelsServer(t, http.StatusNotFound, `404 page not found`)
-	_, err := DetectModel(modelsConfig(srv.URL))
+	_, _, err := DetectModel(modelsConfig(srv.URL))
 	if err == nil {
 		t.Fatal("expected an error when the models endpoint does not exist")
 	}
@@ -333,18 +354,22 @@ func TestDetectModel_LargeListingIsCollapsed(t *testing.T) {
 	}
 	srv, _ := modelsServer(t, http.StatusOK, modelListingBody(ids...))
 
-	_, err := DetectModel(modelsConfig(srv.URL))
-	if err == nil {
-		t.Fatal("expected an error for a multi-model listing")
+	model, note, err := DetectModel(modelsConfig(srv.URL))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "20 models") {
-		t.Errorf("expected the model count, got: %v", err)
+	if model != "model-00" {
+		t.Errorf("expected the first model, got %q", model)
 	}
-	if !strings.Contains(err.Error(), "and 12 more") {
-		t.Errorf("expected the long listing to be collapsed, got: %v", err)
+	if !strings.Contains(note, "20 models") {
+		t.Errorf("expected the model count, got: %q", note)
 	}
-	if strings.Contains(err.Error(), "model-19") {
-		t.Errorf("expected ids past the shown prefix to be omitted, got: %v", err)
+	// The chosen id is named separately, so the other 19 are collapsed to 8.
+	if !strings.Contains(note, "and 11 more") {
+		t.Errorf("expected the long listing to be collapsed, got: %q", note)
+	}
+	if strings.Contains(note, "model-19") {
+		t.Errorf("expected ids past the shown prefix to be omitted, got: %q", note)
 	}
 }
 

@@ -8,7 +8,7 @@ A minimal coding agent harness written in Go with a basic TUI supporting tool ca
 - **Tool Calling**: Support for bash, file read/write, line insertion, text replacement, file search, task tracking, and image viewing (vision) tools
 - **Read-Only Mode**: `--read-only` flag restricts the agent to read-only operations (only `read_file`, `read_lines`, `list_files`, `grep`, `git_log`, `git_show`, `git_diff`, and `view_image`)
 - **Streaming Inference**: Real-time token streaming for better UX
-- **Model Auto-Detection**: Skip `--model` and the agent asks the server which model it serves, then uses it — the common case of a local server with one model loaded. Startup shows which model is in use and where the name came from
+- **Model Auto-Detection**: Skip `--model` and the agent asks the server which model it serves, then uses it — the common case of a local server with one model loaded (when several are listed, the first is used and the choice is announced). Startup shows which model is in use and where the name came from
 - **Typewriter Streaming**: Streamed tokens are buffered and released one letter at a time, paced so the buffer always drains within 0.1 seconds (`--no-typewriter` to disable)
 - **Context Management**: Automatic context compression when limits are approached
 - **Goal Mode**: Set a goal with `/goal` and the agent will automatically check if it's achieved
@@ -64,9 +64,9 @@ max_iterations=1000
 ### Model Selection
 
 If no model is configured (`--model`, `CODING_AGENT_MODEL` or `model=` in the
-config file), the agent queries the server's model list at startup and uses the
-single model it reports — the usual case for a local server with one model
-loaded:
+config file), the agent queries the server's model list at startup and uses what
+the server reports — the single model it loads, or, when it lists several, the
+first one:
 
 ```bash
 # Nothing to configure: the server's own model name is used and printed
@@ -79,10 +79,13 @@ loaded:
 
 Notes:
 
-- **Several models are not guessed between.** If the endpoint offers more than
-  one (a hosted endpoint such as Copilot lists hundreds), the default is kept
-  and you are told to pass `--model`, rather than silently running the session
-  on an arbitrary model.
+- **Several models: the first one wins, out loud.** If the endpoint offers more
+  than one, the first in the server's own order is used and startup prints a
+  `Note: ... offers N models; using the first (X); other candidates: ...` line
+  on stderr, so the pick is never silent. Pass `--model` to choose deliberately
+  — strongly advised for hosted endpoints, where "first" is an arbitrary slice
+  of a catalog rather than the model you meant to use. `--quiet` hides the note
+  but not the pick.
 - **A server that cannot be reached is not fatal.** Startup warns on stderr and
   falls back to the `llama3` default, bounded by its own 10 second timeout.
 - **Subagents inherit the detected model**, so only the parent queries the
@@ -227,9 +230,11 @@ coding-agent
 | `claude-sonnet-4` | 200k | Strong coding performance |
 | `o3-mini` | 128k | Reasoning model |
 
-> **Copilot needs `--model`.** Auto-detection (see [Model Selection](#model-selection))
-> only picks a model when the endpoint serves exactly one. Copilot lists many,
-> so name one explicitly.
+> **Name a model on Copilot.** Auto-detection (see [Model Selection](#model-selection))
+> now falls back to the **first** model the endpoint lists, and Copilot lists
+> hundreds — so leaving `--model` out picks one of those for you at random from
+> your point of view, in whatever order the API happens to return. Name one
+> explicitly.
 
 ### Configuration Methods
 

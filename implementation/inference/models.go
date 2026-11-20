@@ -3,7 +3,8 @@
 // The default model name ("llama3") is a guess, and the usual deployment is a
 // local server with exactly one model loaded. Rather than failing when that
 // guess is wrong, the agent queries the OpenAI-compatible model list at startup
-// and uses the single model it finds (requirement 050).
+// and uses what the server reports: the single model when there is one,
+// otherwise the first of several (requirement 050).
 package inference
 
 import (
@@ -30,8 +31,9 @@ const modelsQueryTimeout = 10 * time.Second
 // that answers every path with a huge body cannot blow up startup memory.
 const modelsResponseLimit = 4 << 20 // 4 MiB
 
-// listedModelIDsShown is how many model ids a "choose one" error enumerates
-// before collapsing the rest into a count. Copilot lists hundreds of models.
+// listedModelIDsShown is how many candidate model ids the ambiguity note
+// enumerates before collapsing the rest into a count. Copilot lists hundreds of
+// models.
 const listedModelIDsShown = 8
 
 // ModelInfo is one entry of an OpenAI-compatible model listing.
@@ -153,15 +155,22 @@ func (ic *InferenceClient) ListModels(ctx context.Context) ([]ModelInfo, error) 
 	return models, nil
 }
 
-// DetectModel asks the endpoint which model it serves and returns that name.
+// DetectModel asks the endpoint which model it serves and chooses the model for
+// the session.
 //
 // A local inference server normally has exactly one model loaded, so a listing
-// of one is used directly. Anything else is refused rather than guessed at: an
-// empty list means the server told us nothing, and several models (a hosted
-// endpoint such as Copilot, or a server with multiple models loaded) means a
-// guess could silently run the whole session on the wrong model. Callers keep
-// their configured default when an error is returned.
-func DetectModel(cfg *config.Config) (string, error) {
+// of one is adopted with no decision made on the user's behalf. When the server
+// lists several — a hosted endpoint such as Copilot, or a local server with
+// more than one model loaded — the first is used rather than refusing to start,
+// and note then explains that the choice was arbitrary and names the other
+// candidates, so the caller can say so out loud instead of letting the session
+// silently run on a model nobody picked. note is empty when there was nothing
+// to choose between.
+//
+// An empty listing means the server told us nothing and is an error, as is an
+// unreachable endpoint or a non-conforming response; callers keep their
+// configured default when an error is returned.
+func DetectModel(cfg *config.Config) (model, note string, err error) {
 	ic := NewInferenceClient(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), modelsQueryTimeout)
@@ -169,7 +178,7 @@ func DetectModel(cfg *config.Config) (string, error) {
 
 	models, err := ic.ListModels(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	ids := make([]string, 0, len(models))
@@ -179,18 +188,23 @@ func DetectModel(cfg *config.Config) (string, error) {
 		}
 	}
 
-	switch len(ids) {
-	case 0:
-		return "", fmt.Errorf("server at %s reported no models", cfg.APIEndpoint)
-	case 1:
-		return ids[0], nil
-	default:
-		return "", fmt.Errorf("server at %s offers %d models (%s); pass --model to choose one",
-			cfg.APIEndpoint, len(ids), joinModelIDs(ids))
+	if len(ids) == 0 {
+		return "", "", fmt.Errorf("server at %s reported no models", cfg.APIEndpoint)
 	}
+	if len(ids) == 1 {
+		return ids[0], "", nil
+	}
+
+	// Several candidates: take the first, but record that it was a guess and
+	// what else was on offer. Copilot lists hundreds, so the alternatives are
+	// collapsed rather than dumped in full.
+	note = fmt.Sprintf("server at %s offers %d models; using the first (%s); other candidates: %s. Pass --model to choose one.",
+		cfg.APIEndpoint, len(ids), ids[0], joinModelIDs(ids[1:]))
+	return ids[0], note, nil
 }
 
-// joinModelIDs lists model ids for an error message, collapsing long listings.
+// joinModelIDs lists candidate model ids for a message, collapsing long
+// listings.
 func joinModelIDs(ids []string) string {
 	if len(ids) <= listedModelIDsShown {
 		return strings.Join(ids, ", ")
