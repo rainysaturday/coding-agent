@@ -203,6 +203,51 @@ func TestListModels_AlternateModelsArray(t *testing.T) {
 	}
 }
 
+func TestListModels_DeduplicatesRepeatedIds(t *testing.T) {
+	// Some engines list the same model more than once; each name must appear
+	// exactly once, keeping the server's own order.
+	srv, _ := modelsServer(t, http.StatusOK,
+		`{"data":[{"id":"alpha","owned_by":"llamacpp"},{"id":"beta"},{"id":"alpha","owned_by":"other"}]}`)
+	models, err := NewInferenceClient(modelsConfig(srv.URL)).ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(models) != 2 || models[0].ID != "alpha" || models[1].ID != "beta" {
+		t.Fatalf("expected [alpha beta], got %+v", models)
+	}
+	if models[0].OwnedBy != "llamacpp" {
+		t.Errorf("expected the first occurrence to be kept, got %+v", models[0])
+	}
+}
+
+func TestListModels_DeduplicatesAcrossArrays(t *testing.T) {
+	// The "data" and "models" arrays are merged; a model named by both must
+	// still be listed only once.
+	srv, _ := modelsServer(t, http.StatusOK,
+		`{"data":[{"id":"alpha"}],"models":["alpha","beta"]}`)
+	models, err := NewInferenceClient(modelsConfig(srv.URL)).ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(models) != 2 || models[0].ID != "alpha" || models[1].ID != "beta" {
+		t.Errorf("expected [alpha beta], got %+v", models)
+	}
+}
+
+func TestListModels_DropsEmptyIds(t *testing.T) {
+	// Empty ids are useless to every caller and would collide as duplicates
+	// of each other.
+	srv, _ := modelsServer(t, http.StatusOK,
+		`{"data":[{"id":"alpha"},{"id":""},{"id":"  "}]}`)
+	models, err := NewInferenceClient(modelsConfig(srv.URL)).ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(models) != 1 || models[0].ID != "alpha" {
+		t.Errorf("expected [alpha], got %+v", models)
+	}
+}
+
 func TestListModels_HTTPError(t *testing.T) {
 	srv, _ := modelsServer(t, http.StatusInternalServerError, `{"error":"boom"}`)
 	_, err := NewInferenceClient(modelsConfig(srv.URL)).ListModels(context.Background())

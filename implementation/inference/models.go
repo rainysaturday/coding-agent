@@ -152,7 +152,29 @@ func (ic *InferenceClient) ListModels(ctx context.Context) ([]ModelInfo, error) 
 	for _, m := range listing.Models {
 		models = append(models, ModelInfo{ID: m.id})
 	}
-	return models, nil
+	return dedupeModels(models), nil
+}
+
+// dedupeModels drops entries whose trimmed id was already seen, keeping the
+// first occurrence and the server's own order. Some inference engines repeat
+// the models in their listing (a duplicate entry, or the same model in both
+// the "data" and "models" arrays of a merged response), which would show every
+// model twice in the pick-list. Entries with an empty id are dropped: no
+// consumer can use them, and they would otherwise collide as duplicates of
+// each other.
+func dedupeModels(models []ModelInfo) []ModelInfo {
+	seen := make(map[string]bool, len(models))
+	out := make([]ModelInfo, 0, len(models))
+	for _, m := range models {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		m.ID = id
+		out = append(out, m)
+	}
+	return out
 }
 
 // DetectModel asks the endpoint which model it serves and chooses the model for
