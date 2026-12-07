@@ -124,7 +124,7 @@ echo "Refactor utils.go" | ./coding-agent --stdin
 | `--model`        | Model to use                  | llama3  |
 | `--temperature`  | Inference temperature         | 0.7     |
 | `--max-tokens`   | Maximum tokens to generate    | 64000   |
-| `--context-size` | Context window size           | 128000  |
+| `--context-size` | Context window size           | 200000  |
 | `--no-stream`    | Disable streaming             | false   |
 | `--verbose`      | Enable verbose output         | false   |
 | `--quiet`        | Suppress non-essential output | false   |
@@ -203,7 +203,7 @@ View statistics with the `stats` command in TUI mode.
 
 ### Context Size
 
-Default: 128000 tokens
+Default: 200000 tokens
 
 Can be configured via:
 

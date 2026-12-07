@@ -125,7 +125,7 @@ func DefaultConfig() *Config {
 		Model:               "llama3",
 		Temperature:         nil,
 		MaxTokens:           64000,
-		ContextSize:         128000,
+		ContextSize:         200000,
 		Streaming:           true,
 		Typewriter:          true,                    // streamed tokens animate unless disabled
 		InitialTokenTimeout: 24 * 60 * 60,            // 24 hours default

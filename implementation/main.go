@@ -375,7 +375,7 @@ func displayHelp() {
 	fmt.Println("                                                    falling back to \"llama3\")")
 	fmt.Println("      --temperature float  Inference temperature (omitted when not set, uses model default)")
 	fmt.Println("      --max-tokens int     Maximum tokens to generate (default: 64000)")
-	fmt.Println("      --context-size int   Context window size (default: 128000)")
+	fmt.Println("      --context-size int   Context window size (default: 200000)")
 	fmt.Println("      --max-iterations int Maximum iterations for loop protection (default: 1000)")
 	fmt.Println("      --connection-timeout int  Connection timeout in seconds (default: 24 hours)")
 	fmt.Println("      --read-timeout int        Read timeout in seconds (default: 24 hours)")

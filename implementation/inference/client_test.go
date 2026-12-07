@@ -27,8 +27,8 @@ func TestNewInferenceClient(t *testing.T) {
 		t.Errorf("Expected maxTokens 64000, got %d", client.maxTokens)
 	}
 
-	if client.contextSize != 128000 {
-		t.Errorf("Expected contextSize 128000, got %d", client.contextSize)
+	if client.contextSize != 200000 {
+		t.Errorf("Expected contextSize 200000, got %d", client.contextSize)
 	}
 
 	if client.streaming != true {
