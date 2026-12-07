@@ -94,16 +94,29 @@ startup pick should be a question rather than a note.
 - `implementation/tui/select.go` owns the pick-list: `SelectFromList`
   renders a scrolling viewport in raw mode (arrow keys, Enter, Esc) and
   falls back to a numbered prompt when raw mode is unavailable.
-- The in-place repaint is only correct under three rendering rules, each
-  covered by a test:
-  - every line (title, rows, hint, and the caller's intro line) is truncated
-    to the terminal width, so one logical line is always one physical line
-    and a wrapped line cannot desynchronise the cursor-up;
+- The pick-list runs on the terminal's **alternate screen**
+  (`\033[?1049h` ... `\033[?1049l`): the frame is drawn on a clean canvas
+  from row 0, so it always fits and can never scroll, and the caller's
+  conversation output reappears untouched when the selection ends. This
+  matters mid-session, where banner/conversation content above the frame
+  would otherwise push it off the screen and desynchronise the repaint.
+  The startup intro line is drawn by the selector itself
+  (`SelectFromListWithIntro`) so it is not orphaned on the caller's screen.
+- The in-place repaint is correct under these rendering rules, each covered
+  by a test:
+  - the terminal size is re-queried before every frame (stdout first, since
+    the output side decides wrapping), falling back to conservative defaults;
+    a wrong size costs cosmetics only, never alignment;
+  - repositioning uses cursor save/restore — `ESC 7` before the first frame,
+    `ESC 8` + `\033[J` (erase below) before every repaint. `ESC 7`/`ESC 8`
+    are the sequences every terminfo entry exposes as `sc`/`rc` (xterm,
+    linux console, screen, tmux), so the repaint never depends on counting
+    output lines and a wrapped line cannot desynchronise later frames;
+  - every line (title, rows, hint, intro) is truncated to the terminal's
+    **display width** — East Asian wide characters and emoji count as two
+    columns — so in the normal case nothing wraps in the first place;
   - the frame is capped to the terminal height (minus title, hint and
-    slack), so it can never scroll off the top where the repaint could not
-    reach it;
-  - each redrawn line is cleared (`\033[2K`) *before* its content is
-    written — a clear after the content erases the line just drawn.
+    slack), so it always fits on the clean canvas.
 - Key reading takes the whole burst in one `Read`: terminals deliver an
   arrow key as a single 3-byte write, so a read returning one byte after
   ESC is a lone Esc (cancel) rather than an unfinished sequence. Reading

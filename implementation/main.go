@@ -208,15 +208,6 @@ func isInteractiveRun(cfg *config.Config) bool {
 	return cfg.Prompt == "" && cfg.PromptFile == "" && !cfg.UseStdin && cfg.Goal == ""
 }
 
-// selectIntroWidth is the width of the terminal the switcher is drawn on,
-// with a conservative default when it cannot be determined.
-func selectIntroWidth() int {
-	if w, _, err := term.GetSize(int(os.Stdin.Fd())); err == nil && w > 0 {
-		return w
-	}
-	return 80
-}
-
 // canOfferStartupModelSwitch decides whether the startup model switcher may
 // run: interactive session, a real terminal to draw on, and not --quiet
 // (which promises minimal output). It is a variable so tests can exercise the
@@ -228,16 +219,12 @@ var canOfferStartupModelSwitch = func(cfg *config.Config) bool {
 // promptStartupModelSwitch offers the interactive model switcher at startup
 // when the server listed several models (requirement 051). The first model --
 // the one auto-detection would have adopted -- starts out selected, so the
-// auto-selected default is one Enter away.
+// auto-selected default is one Enter away. The intro line belongs to the
+// pick-list screen (the selector draws it above the list on its own screen).
 func promptStartupModelSwitch(cfg *config.Config, ids []string) (string, error) {
-	reset := colors.GetColor("reset")
 	intro := fmt.Sprintf("The server at %s offers %d models; %q is pre-selected.",
 		cfg.APIEndpoint, len(ids), ids[0])
-	// Truncate to the terminal width: a wrapped line would push the
-	// pick-list frame down and desynchronise its in-place repaint.
-	width := selectIntroWidth()
-	fmt.Printf("%s%s%s\n", colors.GetColor("dim"), tui.TruncateToWidth(intro, width), reset)
-	idx, err := tui.SelectFromList("Select the model for this session", ids, 0)
+	idx, err := tui.SelectFromListWithIntro(intro, "Select the model for this session", ids, 0)
 	if err != nil {
 		return "", err
 	}

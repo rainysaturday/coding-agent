@@ -6,14 +6,28 @@
 // a numbered list read as a line of text, so the caller gets the same choice
 // either way.
 //
-// Rendering rules that keep the in-place repaint correct:
-//   - every line is truncated to the terminal width, so no line wraps and one
-//     logical line is always one physical line (the repaint moves the cursor
-//     up a fixed number of lines);
-//   - the frame is capped to the terminal height, so it never scrolls off the
-//     top of the screen where the repaint could not reach it;
-//   - every redrawn line is cleared (\033[2K) before being written, so no
-//     fragment of the previous frame survives.
+// Rendering rules that keep the in-place repaint correct even when the
+// terminal size cannot be trusted:
+//   - the pick-list runs on the terminal's ALTERNATE SCREEN: the frame is
+//     drawn on a clean canvas from the first row, so it always fits (the
+//     viewport math from row 0 is exact) and can never scroll, and the
+//     caller's conversation output is restored untouched when the selector
+//     exits;
+//   - the terminal size is re-queried before every frame (stdout first: the
+//     output side decides how lines wrap), so resizes are handled and a stale
+//     or missing size only costs cosmetics, never alignment;
+//   - the frame start is saved with the cursor-save sequence (ESC 7) before
+//     the first frame; every repaint returns to it (ESC 8) and erases
+//     everything below it (\033[J). ESC 7 / ESC 8 are the sequences every
+//     terminfo entry exposes as sc/rc (xterm, linux console, screen, tmux),
+//     so repositioning works everywhere and never depends on counting
+//     output lines: a line that nevertheless wrapped (unknown width, wide
+//     characters) can not desynchronise later frames;
+//   - lines are truncated to the terminal's display width (East Asian wide
+//     characters count as two columns), so in the normal case nothing wraps
+//     in the first place;
+//   - the frame is capped to the terminal height, so it never scrolls off
+//     the top of the screen where the repaint could not reach it.
 
 package tui
 
@@ -24,6 +38,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -35,7 +50,9 @@ import (
 // sentinel so callers match with errors.Is instead of message text.
 var ErrSelectCancelled = errors.New("selection cancelled")
 
-// Defaults for terminals whose size cannot be determined.
+// Defaults for terminals whose size cannot be determined. A wrong default
+// only affects cosmetics: the repaint repositions via cursor save/restore,
+// never via line counting.
 const (
 	selectDefaultWidth  = 80
 	selectDefaultHeight = 24
@@ -64,9 +81,25 @@ const (
 // into range. The list scrolls when there are more items than fit on screen
 // (GitHub Copilot lists hundreds of models).
 //
+// On a terminal the pick-list runs on the alternate screen, so whatever the
+// caller printed before stays untouched and reappears when the selection
+// ends.
+//
 // A cancelled selection returns (-1, ErrSelectCancelled); an empty item list
 // is a programming error and returns an error.
 func SelectFromList(title string, items []string, initial int) (int, error) {
+	return selectFromList("", title, items, initial)
+}
+
+// SelectFromListWithIntro is SelectFromList with an informational line drawn
+// above the list (for example which model is pre-selected and why). The
+// intro belongs to the pick-list screen: on the alternate screen it would
+// otherwise be orphaned on the caller's screen while the list is shown.
+func SelectFromListWithIntro(intro, title string, items []string, initial int) (int, error) {
+	return selectFromList(intro, title, items, initial)
+}
+
+func selectFromList(intro, title string, items []string, initial int) (int, error) {
 	if len(items) == 0 {
 		return -1, fmt.Errorf("no items to select from")
 	}
@@ -76,41 +109,48 @@ func SelectFromList(title string, items []string, initial int) (int, error) {
 	oldState, err := term.GetState(fd)
 	if err != nil {
 		// Raw mode needs a real terminal; fall back to a numbered prompt.
-		return selectFromListFallback(title, items, initial)
+		return selectFromListFallback(intro, title, items, initial)
 	}
 	rawState, err := term.MakeRaw(fd)
 	if err != nil {
-		return selectFromListFallback(title, items, initial)
+		return selectFromListFallback(intro, title, items, initial)
 	}
 	defer term.Restore(fd, rawState)
 	defer term.Restore(fd, oldState)
 
-	width, height := selectTerminalSize(fd)
-	viewport := selectViewportHeight(height, len(items))
+	// Run on the alternate screen: a clean canvas whose first row is known,
+	// so the frame always fits and the repaint never fights scrolled
+	// content. Terminals that do not know the sequence simply ignore it and
+	// the list runs on the current screen instead.
+	fmt.Print("\033[?1049h\033[2J\033[H")
+	defer fmt.Print("\033[?1049l")
 
-	cursor := initial
-	top := 0
-	if cursor >= viewport {
-		top = cursor - viewport + 1
+	width, height := TerminalSize()
+	if intro != "" {
+		fmt.Printf("%s%s%s\n", colors.GetColor("dim"), truncateToWidth(intro, width),
+			colors.GetColor("reset"))
 	}
+	viewport := selectViewportHeight(height, len(items))
+	cursor, top := clampFrame(initial, 0, viewport)
 
 	linesDrawn := 0
 	for {
+		// Re-query the size every frame: the terminal may have been
+		// resized, and a stale width is exactly what makes lines wrap and
+		// repaints drift.
+		width, height = TerminalSize()
+		viewport = selectViewportHeight(height, len(items))
+		cursor, top = clampFrame(cursor, top, viewport)
+
 		linesDrawn = drawSelectList(title, items, cursor, top, viewport, width, linesDrawn)
 		switch readSelectKey() {
 		case selectKeyUp:
 			if cursor > 0 {
 				cursor--
-				if cursor < top {
-					top = cursor
-				}
 			}
 		case selectKeyDown:
 			if cursor < len(items)-1 {
 				cursor++
-				if cursor >= top+viewport {
-					top = cursor - viewport + 1
-				}
 			}
 		case selectKeyEnter:
 			fmt.Println()
@@ -134,14 +174,31 @@ func clampSelectIndex(initial, count int) int {
 	return initial
 }
 
-// selectTerminalSize reports the terminal size, falling back to conservative
-// defaults when it cannot be determined.
-func selectTerminalSize(fd int) (width, height int) {
-	w, h, err := term.GetSize(fd)
-	if err != nil || w <= 0 || h <= 0 {
-		return selectDefaultWidth, selectDefaultHeight
+// clampFrame keeps the scroll window (top) consistent with the cursor and
+// the current viewport, which may have shrunk after a terminal resize.
+func clampFrame(cursor, top, viewport int) (int, int) {
+	if top > cursor {
+		top = cursor
 	}
-	return w, h
+	if cursor >= top+viewport {
+		top = cursor - viewport + 1
+	}
+	return cursor, top
+}
+
+// TerminalSize reports the size of the terminal the UI draws on. stdout is
+// queried first because the output side is what decides how printed lines
+// wrap; stdin is the fallback (the two normally agree). Conservative
+// defaults are returned when neither can be queried -- a wrong size then
+// costs cosmetics only, because repaints reposition via cursor
+// save/restore instead of counting lines.
+func TerminalSize() (width, height int) {
+	for _, fd := range []int{int(os.Stdout.Fd()), int(os.Stdin.Fd())} {
+		if w, h, err := term.GetSize(fd); err == nil && w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	return selectDefaultWidth, selectDefaultHeight
 }
 
 // selectViewportHeight is how many list rows fit on screen: the frame
@@ -158,15 +215,15 @@ func selectViewportHeight(height, itemCount int) int {
 	return viewport
 }
 
-// drawSelectList repaints the pick-list and returns the number of lines it
-// wrote. When linesDrawn is greater than zero the previous frame is erased
-// first by moving the cursor up and clearing each line, so navigation does not
-// scroll the terminal.
+// drawSelectList paints the pick-list frame and returns the number of lines
+// it wrote. On the first call it saves the cursor position (the frame start)
+// with ESC 7; on every later call it returns to that position with ESC 8 and
+// erases everything below it with \033[J before repainting. ESC 7 / ESC 8
+// are the universal terminfo sc/rc sequences. Because the repaint never
+// counts output lines to move the cursor, a wrapped line can not
+// desynchronise subsequent frames: stale fragments (including wrap
+// leftovers) are always erased.
 func drawSelectList(title string, items []string, cursor, top, viewport, width, linesDrawn int) int {
-	if linesDrawn > 0 {
-		fmt.Printf("\033[%dA", linesDrawn)
-	}
-
 	reset := colors.GetColor("reset")
 	cyanBold := colors.GetColor("cyan") + colors.GetColor("bold")
 
@@ -188,47 +245,85 @@ func drawSelectList(title string, items []string, cursor, top, viewport, width, 
 		top+1, end, len(items))
 	fmt.Fprintf(&b, "%s%s%s\n", colors.GetColor("dim"), truncateToWidth(hint, width), reset)
 
-	out := b.String()
+	var out strings.Builder
 	if linesDrawn > 0 {
-		// Clear each line *before* writing to it, so no fragment of the
-		// previous frame survives and the new content is not erased again
-		// by a trailing clear.
-		var cleared strings.Builder
-		for _, line := range strings.SplitAfter(out, "\n") {
-			if line == "" {
-				continue
-			}
-			cleared.WriteString("\033[2K")
-			cleared.WriteString(line)
-		}
-		out = cleared.String()
+		out.WriteString("\0338\033[J") // back to frame start, erase below
+	} else {
+		out.WriteString("\0337") // remember frame start for repaints
 	}
-	fmt.Fprint(os.Stdout, out)
+	out.WriteString(b.String())
+	fmt.Fprint(os.Stdout, out.String())
 	return strings.Count(b.String(), "\n")
 }
 
-// TruncateToWidth shortens s to at most width runes, marking the cut with an
-// ellipsis. Callers outside the package use it for lines printed next to a
-// pick-list, which must never wrap.
+// TruncateToWidth shortens s to at most width terminal columns, marking the
+// cut with an ellipsis. Callers outside the package use it for lines printed
+// next to a pick-list, which should not wrap.
 func TruncateToWidth(s string, width int) string {
 	return truncateToWidth(s, width)
 }
 
-// truncateToWidth shortens s to at most width runes, marking the cut with an
-// ellipsis. Lines must never wrap: the in-place repaint counts logical lines,
-// and a wrapped line would desynchronise the cursor-up.
+// truncateToWidth shortens s so that it occupies at most width terminal
+// columns, marking the cut with an ellipsis. The budget is measured in
+// display columns, not runes: East Asian wide characters and emoji occupy
+// two columns, and counting runes would let a "truncated" line wrap anyway.
 func truncateToWidth(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= width {
+	if displayWidth(s) <= width {
 		return s
 	}
-	if width == 1 {
-		return "\u2026"
+	// Leave room for the ellipsis (one column).
+	budget := width - 1
+	used := 0
+	for i, r := range s {
+		rw := runeWidth(r)
+		if used+rw > budget {
+			return s[:i] + "\u2026"
+		}
+		used += rw
 	}
-	return string(r[:width-1]) + "\u2026"
+	return s + "\u2026"
+}
+
+// displayWidth is the total terminal-column width of s.
+func displayWidth(s string) int {
+	width := 0
+	for _, r := range s {
+		width += runeWidth(r)
+	}
+	return width
+}
+
+// runeWidth reports how many terminal columns r occupies. The ranges are the
+// standard wcwidth approximation: zero for control and combining characters,
+// two for East Asian Wide/Fullwidth characters and emoji, one otherwise.
+func runeWidth(r rune) int {
+	if r == 0 || r < 32 {
+		return 0
+	}
+	if unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
+		return 0 // combining marks and format characters
+	}
+	switch {
+	case (r >= 0x1100 && r <= 0x115F) || // Hangul Jamo
+		(r >= 0x2E80 && r <= 0x303E) || // CJK Radicals ... CJK Symbols
+		(r >= 0x3041 && r <= 0x33FF) ||
+		(r >= 0x3400 && r <= 0x4DBF) ||
+		(r >= 0x4E00 && r <= 0x9FFF) || // CJK Unified Ideographs
+		(r >= 0xA000 && r <= 0xA4CF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) || // Hangul Syllables
+		(r >= 0xF900 && r <= 0xFAFF) || // CJK Compatibility Ideographs
+		(r >= 0xFE30 && r <= 0xFE4F) || // CJK Compatibility Forms
+		(r >= 0xFF00 && r <= 0xFF60) || // Fullwidth Forms
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1F300 && r <= 0x1F64F) || // Emoji
+		(r >= 0x1F900 && r <= 0x1F9FF) ||
+		(r >= 0x20000 && r <= 0x2FFFD):
+		return 2
+	}
+	return 1
 }
 
 // readSelectKey reads one key event from stdin in raw mode.
@@ -285,8 +380,11 @@ func readSelectKey() selectKey {
 // selectFromListFallback is the non-terminal path: print a numbered list and
 // read the choice as a line of text. An empty line, EOF or an unusable entry
 // cancels the selection.
-func selectFromListFallback(title string, items []string, initial int) (int, error) {
+func selectFromListFallback(intro, title string, items []string, initial int) (int, error) {
 	reset := colors.GetColor("reset")
+	if intro != "" {
+		fmt.Printf("%s%s%s\n", colors.GetColor("dim"), intro, reset)
+	}
 	fmt.Printf("%s%s%s\n", colors.GetColor("cyan")+colors.GetColor("bold"), title, reset)
 	for i, item := range items {
 		marker := " "

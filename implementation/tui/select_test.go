@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// cursorUpRe matches the "move cursor up N lines" escape the redraw emits;
+// cursorUpRe matches the "move cursor up N lines" escape; repaints must
+// never emit it (they reposition via cursor save/restore instead), and
 // plain color codes must not be mistaken for it.
 var cursorUpRe = regexp.MustCompile(`\x1b\[\d+A`)
 
@@ -121,6 +122,24 @@ func TestSelectFromList_FallbackCancellations(t *testing.T) {
 	}
 }
 
+func TestSelectFromListWithIntro_FallbackShowsIntro(t *testing.T) {
+	// The non-terminal fallback prints the intro line above the numbered
+	// list, mirroring what the pick-list screen shows.
+	withStdin(t, "2\n", func() {
+		var idx int
+		var err error
+		out := captureStdout(t, func() {
+			idx, err = SelectFromListWithIntro("the intro line", "t", []string{"a", "b"}, 0)
+		})
+		if err != nil || idx != 1 {
+			t.Fatalf("expected selection of item 1, got idx=%d err=%v", idx, err)
+		}
+		if !strings.Contains(out, "the intro line") {
+			t.Errorf("fallback should print the intro line, got: %s", out)
+		}
+	})
+}
+
 func TestClampSelectIndex(t *testing.T) {
 	if got := clampSelectIndex(-5, 3); got != 0 {
 		t.Errorf("negative initial should clamp to 0, got %d", got)
@@ -154,17 +173,40 @@ func TestSelectViewportHeight(t *testing.T) {
 	}
 }
 
-func TestSelectTerminalSize_FallbackDefaults(t *testing.T) {
-	// A pipe has no size; conservative defaults must be returned.
+func TestTerminalSize_FallbackDefaults(t *testing.T) {
+	// Neither stdin nor stdout is a terminal under `go test` (pipes), so
+	// conservative defaults must be returned.
 	withStdin(t, "", func() {
-		w, h := selectTerminalSize(int(os.Stdin.Fd()))
+		w, h := TerminalSize()
 		if w <= 0 || h <= 0 {
 			t.Errorf("expected positive defaults, got %dx%d", w, h)
 		}
 	})
 }
 
-func TestDrawSelectList_FirstFrameHasNoErase(t *testing.T) {
+func TestClampFrame(t *testing.T) {
+	tests := []struct {
+		name                string
+		cursor, top         int
+		viewport            int
+		wantCursor, wantTop int
+	}{
+		{"cursor above window", 1, 3, 5, 1, 1},
+		{"cursor below window scrolls it", 8, 0, 5, 8, 4},
+		{"cursor inside window", 3, 1, 5, 3, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, top := clampFrame(tc.cursor, tc.top, tc.viewport)
+			if c != tc.wantCursor || top != tc.wantTop {
+				t.Errorf("clampFrame(%d, %d, %d) = (%d, %d), want (%d, %d)",
+					tc.cursor, tc.top, tc.viewport, c, top, tc.wantCursor, tc.wantTop)
+			}
+		})
+	}
+}
+
+func TestDrawSelectList_FirstFrameSavesCursor(t *testing.T) {
 	items := []string{"alpha", "beta", "gamma"}
 	out := captureStdout(t, func() {
 		lines := drawSelectList("Select a model", items, 1, 0, 10, 80, 0)
@@ -172,11 +214,17 @@ func TestDrawSelectList_FirstFrameHasNoErase(t *testing.T) {
 			t.Errorf("expected %d lines drawn (title + %d items + hint), got %d", 1+len(items)+1, len(items), lines)
 		}
 	})
+	// The first frame must save the cursor position (the frame start) with
+	// ESC 7 (the universal terminfo sc sequence) so later repaints can
+	// return to it without counting lines.
+	if !strings.HasPrefix(out, "\0337") {
+		t.Errorf("the first frame should start with cursor-save ESC 7, got: %q", out[:10])
+	}
+	if strings.Contains(out, "\0338") {
+		t.Errorf("the first frame has nothing to restore to, got: %q", out)
+	}
 	if cursorUpRe.MatchString(out) {
 		t.Errorf("the first frame must not move the cursor up, got: %q", out)
-	}
-	if strings.Contains(out, "\033[2K") {
-		t.Errorf("the first frame has nothing to clear, got: %q", out)
 	}
 	for _, item := range items {
 		if !strings.Contains(out, item) {
@@ -191,26 +239,25 @@ func TestDrawSelectList_FirstFrameHasNoErase(t *testing.T) {
 	}
 }
 
-func TestDrawSelectList_RedrawErasesPreviousFrame(t *testing.T) {
+func TestDrawSelectList_RedrawRestoresAndErases(t *testing.T) {
 	items := []string{"alpha", "beta"}
 	captureStdout(t, func() {
 		drawSelectList("t", items, 0, 0, 10, 80, 0)
 	})
-	// 4 lines were drawn before, so the redraw moves up 4 lines first and
-	// clears every line it overwrites.
+	// A repaint returns to the saved frame start (ESC 8) and erases
+	// everything below it. It must NOT count lines and move up: a wrapped
+	// line would make the count wrong and every later frame would drift.
 	out := captureStdout(t, func() {
 		drawSelectList("t", items, 1, 0, 10, 80, 4)
 	})
-	if !strings.HasPrefix(out, "\033[4A") {
-		t.Errorf("redraw should start by moving up over the previous frame, got: %q", out)
+	if !strings.HasPrefix(out, "\0338\033[J") {
+		t.Errorf("redraw should start by restoring the cursor (ESC 8) and erasing below, got: %q", out)
 	}
-	if strings.Count(out, "\033[2K") < 4 {
-		t.Errorf("redraw should clear each of the 4 lines, got: %q", out)
+	if cursorUpRe.MatchString(out) {
+		t.Errorf("redraw must not reposition by counting lines, got: %q", out)
 	}
-	// The clear must precede the line's content, never follow it: a clear
-	// after the content erases the line just written, blanking the frame.
-	if strings.Contains(out, "\033[2K\n") {
-		t.Errorf("a clear must not follow a line's content (it would erase it), got: %q", out)
+	if strings.Contains(out, "\0337") {
+		t.Errorf("redraw must not re-save the cursor (it would drift), got: %q", out)
 	}
 }
 
@@ -254,7 +301,9 @@ func TestDrawSelectList_NeverWraps(t *testing.T) {
 	}
 }
 
-var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+// ansiRe strips CSI sequences and bare two-byte escapes (ESC 7 / ESC 8 and
+// friends) so line widths can be measured without the control codes.
+var ansiRe = regexp.MustCompile("\x1b(?:\\[[0-9;]*[A-Za-z]|[78su])")
 
 func TestTruncateToWidth(t *testing.T) {
 	tests := []struct {
@@ -268,10 +317,37 @@ func TestTruncateToWidth(t *testing.T) {
 		{"abc", 1, "\u2026"},
 		{"abc", 0, ""},
 		{"", 5, ""},
+		// Wide characters occupy two columns each; counting runes would
+		// let these wrap on a real terminal.
+		{"模型模型", 5, "模型\u2026"}, // 2+2+1 = 5 columns
+		{"模型模型", 4, "模\u2026"},  // 模 fits in budget 3, 型 would not
+		{"模型", 1, "\u2026"},     // no room even for the first char
+		{"a模b", 4, "a模b"},       // 1+2+1 = 4: exact fit, unchanged
+		{"a模b", 3, "a\u2026"},   // 模 would exceed the budget of 2
 	}
 	for _, tc := range tests {
 		if got := truncateToWidth(tc.s, tc.width); got != tc.want {
 			t.Errorf("truncateToWidth(%q, %d) = %q, want %q", tc.s, tc.width, got, tc.want)
+		}
+	}
+}
+
+func TestRuneWidth(t *testing.T) {
+	tests := []struct {
+		r    rune
+		want int
+	}{
+		{'a', 1},
+		{'\u276f', 1},     // heavy single-pointed angle: neutral width
+		{'\u6a1f', 2},     // CJK ideograph
+		{'\ud55c', 2},     // Hangul syllable
+		{'\uff21', 2},     // fullwidth latin capital
+		{'\U0001F600', 2}, // emoji
+		{'\u0301', 0},     // combining acute accent
+	}
+	for _, tc := range tests {
+		if got := runeWidth(tc.r); got != tc.want {
+			t.Errorf("runeWidth(%U) = %d, want %d", tc.r, got, tc.want)
 		}
 	}
 }
