@@ -328,8 +328,14 @@ func formatToolStatus(toolName string, result *tools.ToolResult) string {
 			msg += "\n" + output + colors.GetColor("reset")
 			return msg
 		case "subagent":
-			// Show subagent success with clear visual separation
-			return fmt.Sprintf("%s[Subagent] Task completed\nOutput:\n%s%s\n", colors.GetColor("cyan"), result.Output, colors.GetColor("reset"))
+			// Show subagent success with clear visual separation; when the
+			// caller pinned a model for the subagent, name it so the run is
+			// attributable to the model that actually did the work.
+			header := "[Subagent] Task completed"
+			if m, ok := result.Extra["model"].(string); ok && m != "" {
+				header += fmt.Sprintf(" (model: %s)", m)
+			}
+			return fmt.Sprintf("%s%s\nOutput:\n%s%s\n", colors.GetColor("cyan"), header, result.Output, colors.GetColor("reset"))
 		default:
 			return fmt.Sprintf("%s[Success] tool completed%s\n", colors.GetColor("green"), colors.GetColor("reset"))
 		}

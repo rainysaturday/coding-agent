@@ -34,6 +34,7 @@ func getEnvironmentInfo() string {
 You can use the coding-agent to spawn sub-agents for parallel tasks using the subagent tool.
 When you need to run a subagent, use the 'subagent' tool with a clear task description.
 The subagent will run independently and return its conclusion/summary.
+Optionally set the subagent's model with its 'model' parameter; by default it uses this session's model.
 `, cwd, exePath, osInfo, archInfo)
 }
 

@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"time"
 
@@ -9,6 +12,31 @@ import (
 	"strings"
 	"testing"
 )
+
+// newModelsTestServer starts an httptest server that lists the given model
+// ids on its models endpoint, the way an OpenAI-compatible inference server
+// does, and closes it when the test ends.
+func newModelsTestServer(t *testing.T, ids ...string) *httptest.Server {
+	t.Helper()
+	data := make([]map[string]string, 0, len(ids))
+	for _, id := range ids {
+		data = append(data, map[string]string{"id": id, "object": "model"})
+	}
+	body, err := json.Marshal(map[string]interface{}{"object": "list", "data": data})
+	if err != nil {
+		t.Fatalf("cannot build model listing: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/models") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
 
 // ===== Tests for persona configuration =====
 
@@ -580,5 +608,153 @@ echo "NESTED=[${CODING_AGENT_DEBUG_NESTED-unset}]"
 	}
 	if !strings.Contains(result.Output, "NESTED=[1]") {
 		t.Errorf("child env must set CODING_AGENT_DEBUG_NESTED=1, got output: %s", result.Output)
+	}
+}
+
+// ===== Tests for the model parameter (requirement 052) =====
+
+func TestSubagentModelsURL(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		want     string
+	}{
+		{"http://localhost:8080", "http://localhost:8080/v1/models"},
+		{"http://localhost:8080/v1", "http://localhost:8080/v1/models"},
+		{"http://localhost:8080/", "http://localhost:8080/v1/models"},
+		{"https://api.githubcopilot.com", "https://api.githubcopilot.com/models"},
+		{"https://models.github.ai", "https://models.github.ai/inference/models"},
+	}
+	for _, c := range cases {
+		if got := subagentModelsURL(c.endpoint); got != c.want {
+			t.Errorf("subagentModelsURL(%q) = %q, want %q", c.endpoint, got, c.want)
+		}
+	}
+}
+
+func TestValidateSubagentModel_KnownModel(t *testing.T) {
+	srv := newModelsTestServer(t, "alpha-model", "beta-model")
+	t.Setenv("CODING_AGENT_API_ENDPOINT", srv.URL)
+
+	if err := validateSubagentModel("beta-model"); err != nil {
+		t.Errorf("expected a served model to pass validation, got: %v", err)
+	}
+}
+
+func TestValidateSubagentModel_UnknownModel(t *testing.T) {
+	srv := newModelsTestServer(t, "alpha-model", "beta-model")
+	t.Setenv("CODING_AGENT_API_ENDPOINT", srv.URL)
+
+	err := validateSubagentModel("gamma-model")
+	if err == nil {
+		t.Fatal("expected an unserved model to fail validation")
+	}
+	// The error must name the rejected model and list what is available, so
+	// the caller can correct the request without another round-trip.
+	for _, want := range []string{"gamma-model", "alpha-model", "beta-model"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err.Error(), want)
+		}
+	}
+}
+
+func TestValidateSubagentModel_UnreachableServerPassesThrough(t *testing.T) {
+	// Best-effort: when the listing cannot be fetched the name goes through
+	// untouched; the subagent's own inference calls surface the real error.
+	t.Setenv("CODING_AGENT_API_ENDPOINT", "http://127.0.0.1:1")
+
+	if err := validateSubagentModel("any-model"); err != nil {
+		t.Errorf("unreachable listing must pass through, got: %v", err)
+	}
+}
+
+func TestExecuteSubagent_ModelNotServed(t *testing.T) {
+	srv := newModelsTestServer(t, "alpha-model")
+	t.Setenv("CODING_AGENT_API_ENDPOINT", srv.URL)
+
+	// The child binary must never be spawned when the model is rejected.
+	tmpDir := t.TempDir()
+	marker := filepath.Join(tmpDir, "child-ran")
+	fakeBinary := filepath.Join(tmpDir, "coding-agent")
+	script := "#!/bin/bash\ntouch " + marker + "\necho done\n"
+	if err := os.WriteFile(fakeBinary, []byte(script), 0755); err != nil {
+		t.Skipf("cannot create test binary: %v", err)
+	}
+
+	result := executeSubagent(context.Background(), map[string]interface{}{
+		"prompt": "Test task",
+		"model":  "nope-model",
+	}, fakeBinary)
+
+	if result.Success {
+		t.Fatal("expected failure for a model the server does not serve")
+	}
+	if !strings.Contains(result.Error, "not served") {
+		t.Errorf("error should say the model is not served, got: %s", result.Error)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the child process must not be spawned for an unserved model")
+	}
+}
+
+func TestExecuteSubagent_PassesModelFlag(t *testing.T) {
+	srv := newModelsTestServer(t, "alpha-model", "beta-model")
+	t.Setenv("CODING_AGENT_API_ENDPOINT", srv.URL)
+
+	tmpDir := t.TempDir()
+	fakeBinary := filepath.Join(tmpDir, "coding-agent")
+	script := "#!/bin/bash\necho \"ARGS: $@\"\n"
+	if err := os.WriteFile(fakeBinary, []byte(script), 0755); err != nil {
+		t.Skipf("cannot create test binary: %v", err)
+	}
+
+	result := executeSubagent(context.Background(), map[string]interface{}{
+		"prompt": "Test task",
+		"model":  "beta-model",
+	}, fakeBinary)
+
+	if !result.Success {
+		t.Fatalf("expected success, got: %s", result.Error)
+	}
+	if !strings.Contains(result.Output, "--model beta-model") {
+		t.Errorf("child must be run with --model beta-model, got: %s", result.Output)
+	}
+	if m, _ := result.Extra["model"].(string); m != "beta-model" {
+		t.Errorf("Extra should record the model, got: %v", result.Extra["model"])
+	}
+}
+
+func TestExecuteSubagent_NoModelInheritsSession(t *testing.T) {
+	// Without a model parameter no --model flag is passed, so the child
+	// inherits CODING_AGENT_MODEL from the environment like before.
+	tmpDir := t.TempDir()
+	fakeBinary := filepath.Join(tmpDir, "coding-agent")
+	script := "#!/bin/bash\necho \"ARGS: $@\"\n"
+	if err := os.WriteFile(fakeBinary, []byte(script), 0755); err != nil {
+		t.Skipf("cannot create test binary: %v", err)
+	}
+
+	result := executeSubagent(context.Background(), map[string]interface{}{
+		"prompt": "Test task",
+	}, fakeBinary)
+
+	if !result.Success {
+		t.Fatalf("expected success, got: %s", result.Error)
+	}
+	if strings.Contains(result.Output, "--model") {
+		t.Errorf("no model was requested, --model must not be passed, got: %s", result.Output)
+	}
+}
+
+func TestExecuteSubagent_InvalidModelType(t *testing.T) {
+	result := executeSubagent(context.Background(), map[string]interface{}{
+		"prompt": "Test task",
+		"model":  42, // wrong type
+	}, "/nonexistent/binary")
+
+	if result.Success {
+		t.Fatal("expected failure for a non-string model")
+	}
+	if !strings.Contains(result.Error, "model must be a string") {
+		t.Errorf("expected a type-specific error, got: %s", result.Error)
 	}
 }

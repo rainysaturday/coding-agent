@@ -165,6 +165,35 @@ func TestFormatToolStatus_SubagentSuccess(t *testing.T) {
 	}
 }
 
+func TestFormatToolStatus_SubagentSuccessWithModel(t *testing.T) {
+	// When the caller pinned a model for the subagent, the completion line
+	// must name it so the run is attributable to the model that did the work.
+	result := &tools.ToolResult{
+		Success: true,
+		Output:  "Subagent completed.\n\nSummary:\nDone on the requested model.",
+		Extra:   map[string]interface{}{"model": "beta-model"},
+	}
+
+	formatted := formatToolStatus("subagent", result)
+	if !strings.Contains(formatted, "(model: beta-model)") {
+		t.Errorf("expected the model to be named in the completion line, got: %s", formatted)
+	}
+}
+
+func TestFormatToolStatus_SubagentSuccessWithoutModel(t *testing.T) {
+	// Without a model parameter the line stays as it always was.
+	result := &tools.ToolResult{
+		Success: true,
+		Output:  "Subagent completed.\n\nSummary:\nDone.",
+		Extra:   map[string]interface{}{"model": ""},
+	}
+
+	formatted := formatToolStatus("subagent", result)
+	if strings.Contains(formatted, "(model:") {
+		t.Errorf("no model was requested, the line must not mention one, got: %s", formatted)
+	}
+}
+
 func TestFormatToolStatus_SubagentFailure(t *testing.T) {
 	result := &tools.ToolResult{
 		Success: false,

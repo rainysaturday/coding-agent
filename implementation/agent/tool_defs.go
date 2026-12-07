@@ -604,6 +604,10 @@ func AllToolDefinitions() map[string]ToolInfo {
 								Type:        "string",
 								Description: "A persona to give the sub-agent. For example: \"Expert Go developer\", \"Code reviewer focused on security\", \"Documentation writer\".",
 							},
+							"model": {
+								Type:        "string",
+								Description: "Model to run the sub-agent with (e.g. \"qwen-72b\"). Must be one the inference server serves; when omitted the sub-agent uses the same model as this session.",
+							},
 						},
 						Required: []string{"prompt"},
 					},
@@ -614,6 +618,7 @@ func AllToolDefinitions() map[string]ToolInfo {
    Parameters:
      - prompt (string, required): The task description for the sub-agent. Be specific and clear about what you want the sub-agent to accomplish.
      - persona (string, optional): A persona to give the sub-agent. For example: "Expert Go developer", "Code reviewer focused on security", "Documentation writer".
+     - model (string, optional): Model to run the sub-agent with (e.g. "qwen-72b"). Must be one the inference server serves; when omitted the sub-agent uses the same model as this session.
    How to call: Use the subagent tool when you need to spawn a sub-agent for parallel tasks.
    Example use case: Running independent research tasks in parallel, having code reviewed while you continue working`,
 		},

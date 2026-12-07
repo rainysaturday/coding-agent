@@ -2,7 +2,10 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coding-agent/harness/config"
 	"github.com/coding-agent/harness/debug"
 )
 
@@ -18,8 +22,21 @@ import (
 // but they must be bounded so a hung subprocess cannot block the parent forever.
 const defaultSubagentTimeout = 5 * time.Minute
 
+// subagentModelQueryTimeout bounds the model-list query used to validate the
+// subagent's model parameter, mirroring the startup detection query (the chat
+// timeouts must not apply to a quick listing request).
+const subagentModelQueryTimeout = 10 * time.Second
+
+// subagentModelsResponseLimit caps how much of a model listing is read, so an
+// endpoint that answers with an enormous (or hostile) body cannot exhaust
+// memory during validation.
+const subagentModelsResponseLimit = 4 << 20 // 4 MiB
+
 // executeSubagent runs a subagent by spawning a subprocess of the coding-agent binary.
-// It passes the prompt and persona to the subagent and captures only the summary output.
+// It passes the prompt, persona and (optionally) the model to the subagent and
+// captures only the summary output. The model defaults to the session's own:
+// an explicit model parameter is validated against the server's listing and
+// forwarded as --model, overriding the inherited CODING_AGENT_MODEL.
 // Configuration is inherited from the parent process via environment variables and CLI
 // flags, except for per-session state such as the goal, which is deliberately not
 // forwarded: a subagent must work on the task it was given, not loop on the parent's
@@ -39,6 +56,21 @@ func executeSubagent(ctx context.Context, params map[string]interface{}, binaryP
 		return &ToolResult{Success: false, Error: personaErr}
 	}
 
+	// The model is optional: when absent the subagent inherits the session's
+	// model through CODING_AGENT_MODEL (exported by the parent). When present
+	// it is validated best-effort against the server's listing and then passed
+	// as --model, which overrides the inherited environment in the child.
+	model, modelErr := optionalStringParam(params, "model", "")
+	if modelErr != "" {
+		return &ToolResult{Success: false, Error: modelErr}
+	}
+	model = strings.TrimSpace(model)
+	if model != "" {
+		if err := validateSubagentModel(model); err != nil {
+			return &ToolResult{Success: false, Error: err.Error()}
+		}
+	}
+
 	// Get the binary path if not provided
 	if binaryPath == "" {
 		binaryPath = getExecutablePath()
@@ -56,6 +88,13 @@ func executeSubagent(ctx context.Context, params map[string]interface{}, binaryP
 	// Add persona if specified
 	if persona != "" {
 		args = append(args, "--persona", persona)
+	}
+
+	// Add the model if specified: the CLI flag overrides the CODING_AGENT_MODEL
+	// environment variable the child would otherwise inherit, so the subagent
+	// runs on the requested model instead of the session's.
+	if model != "" {
+		args = append(args, "--model", model)
 	}
 
 	// Inherit configuration from parent process via environment variables.
@@ -141,6 +180,7 @@ func executeSubagent(ctx context.Context, params map[string]interface{}, binaryP
 	extra := map[string]interface{}{
 		"prompt":  prompt,
 		"persona": persona,
+		"model":   model,
 		"summary": summary,
 	}
 
@@ -158,6 +198,95 @@ func executeSubagent(ctx context.Context, params map[string]interface{}, binaryP
 		Output:  fmt.Sprintf("Subagent completed.\n\nSummary:\n%s", summary),
 		Extra:   extra,
 	}
+}
+
+// subagentModelsURL builds the model-list URL for an endpoint using the same
+// rules as the inference client's ListModels, so validation asks exactly what
+// the session's own detection would ask: Copilot serves /models, GitHub Models
+// serves /inference/models, everything else /v1/models (a trailing /v1 on the
+// configured endpoint is not doubled).
+func subagentModelsURL(endpoint string) string {
+	base := strings.TrimRight(endpoint, "/")
+	if config.IsGitHubCopilotEndpoint(endpoint) {
+		return base + "/models"
+	}
+	if config.IsGitHubModelsEndpoint(endpoint) {
+		return base + "/inference/models"
+	}
+	base = strings.TrimSuffix(base, "/v1")
+	return base + "/v1/models"
+}
+
+// subagentModelListing is the response envelope of a model-list query. Both
+// shapes the inference client accepts are handled: the OpenAI one
+// ({"data":[{"id":...}]}) and the flat one ({"models":["...", ...]}).
+type subagentModelListing struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+	Models []string `json:"models"`
+}
+
+// fetchServerModels queries the inference server for the models it serves and
+// returns their ids in the server's own order.
+func fetchServerModels(endpoint, apiKey string) ([]string, error) {
+	url := subagentModelsURL(endpoint)
+	ctx, cancel := context.WithTimeout(context.Background(), subagentModelQueryTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("model list request failed (HTTP %d)", resp.StatusCode)
+	}
+	var listing subagentModelListing
+	if err := json.NewDecoder(io.LimitReader(resp.Body, subagentModelsResponseLimit)).Decode(&listing); err != nil {
+		return nil, fmt.Errorf("failed to parse model list from %s: %w", url, err)
+	}
+	ids := make([]string, 0, len(listing.Data)+len(listing.Models))
+	for _, m := range listing.Data {
+		if id := strings.TrimSpace(m.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	ids = append(ids, listing.Models...)
+	return ids, nil
+}
+
+// validateSubagentModel checks a requested model name against the inference
+// server's listing, best-effort: when the listing cannot be fetched (server
+// unreachable, no models endpoint, malformed response) the name is passed
+// through untouched, because the subagent's own inference calls will surface
+// the real error and a server that accepts models its listing does not report
+// should not be second-guessed. Only a listing that arrives and does not
+// contain the name is a hard error, and it names the available models so the
+// caller can correct the request.
+func validateSubagentModel(model string) error {
+	endpoint := os.Getenv("CODING_AGENT_API_ENDPOINT")
+	if endpoint == "" {
+		endpoint = "http://localhost:8080" // config.DefaultConfig's endpoint
+	}
+	ids, err := fetchServerModels(endpoint, os.Getenv("CODING_AGENT_API_KEY"))
+	if err != nil {
+		return nil // best-effort: pass the name through
+	}
+	for _, id := range ids {
+		if id == model {
+			return nil
+		}
+	}
+	return fmt.Errorf("model %q is not served by %s; available models: %s",
+		model, endpoint, strings.Join(ids, ", "))
 }
 
 // getExecutablePath returns the path to the current executable.
