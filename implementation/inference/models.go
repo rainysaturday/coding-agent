@@ -171,6 +171,19 @@ func (ic *InferenceClient) ListModels(ctx context.Context) ([]ModelInfo, error) 
 // unreachable endpoint or a non-conforming response; callers keep their
 // configured default when an error is returned.
 func DetectModel(cfg *config.Config) (model, note string, err error) {
+	ids, note, err := DetectModelList(cfg)
+	if err != nil {
+		return "", "", err
+	}
+	return ids[0], note, nil
+}
+
+// DetectModelList is DetectModel's listing-level variant (requirement 051):
+// it returns every model id the endpoint reports, in the server's own order,
+// together with the same ambiguity note DetectModel produces. Callers that
+// want to offer a choice -- the interactive model switcher -- need the full
+// list, not just the adopted first entry.
+func DetectModelList(cfg *config.Config) (ids []string, note string, err error) {
 	ic := NewInferenceClient(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), modelsQueryTimeout)
@@ -178,10 +191,10 @@ func DetectModel(cfg *config.Config) (model, note string, err error) {
 
 	models, err := ic.ListModels(ctx)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
 
-	ids := make([]string, 0, len(models))
+	ids = make([]string, 0, len(models))
 	for _, m := range models {
 		if id := strings.TrimSpace(m.ID); id != "" {
 			ids = append(ids, id)
@@ -189,18 +202,16 @@ func DetectModel(cfg *config.Config) (model, note string, err error) {
 	}
 
 	if len(ids) == 0 {
-		return "", "", fmt.Errorf("server at %s reported no models", cfg.APIEndpoint)
+		return nil, "", fmt.Errorf("server at %s reported no models", cfg.APIEndpoint)
 	}
-	if len(ids) == 1 {
-		return ids[0], "", nil
+	if len(ids) > 1 {
+		// Several candidates: the first would be taken, but record that it was
+		// a guess and what else was on offer. Copilot lists hundreds, so the
+		// alternatives are collapsed rather than dumped in full.
+		note = fmt.Sprintf("server at %s offers %d models; using the first (%s); other candidates: %s. Pass --model to choose one.",
+			cfg.APIEndpoint, len(ids), ids[0], joinModelIDs(ids[1:]))
 	}
-
-	// Several candidates: take the first, but record that it was a guess and
-	// what else was on offer. Copilot lists hundreds, so the alternatives are
-	// collapsed rather than dumped in full.
-	note = fmt.Sprintf("server at %s offers %d models; using the first (%s); other candidates: %s. Pass --model to choose one.",
-		cfg.APIEndpoint, len(ids), ids[0], joinModelIDs(ids[1:]))
-	return ids[0], note, nil
+	return ids, note, nil
 }
 
 // joinModelIDs lists candidate model ids for a message, collapsing long

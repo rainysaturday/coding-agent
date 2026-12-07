@@ -216,6 +216,18 @@ func (ic *InferenceClient) SetEndpoint(endpoint string) {
 	ic.endpoint = endpoint
 }
 
+// SetModel sets the model name used for subsequent requests. It backs the
+// interactive model switcher (requirement 051): the session keeps running on
+// the same client, only the model it talks to changes.
+func (ic *InferenceClient) SetModel(model string) {
+	ic.model = model
+}
+
+// GetModel returns the model name currently in use.
+func (ic *InferenceClient) GetModel() string {
+	return ic.model
+}
+
 // SetAPIKey sets the API key.
 func (ic *InferenceClient) SetAPIKey(key string) {
 	ic.apiKey = key

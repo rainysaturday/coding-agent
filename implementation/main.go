@@ -138,7 +138,8 @@ func main() {
 // untouched; otherwise the inference server is asked which model it serves,
 // which is the common case of a local server with a single model loaded
 // (requirement 050). Several reported models no longer block startup: the first
-// is used and the choice is announced on stderr.
+// is used, the choice is announced on stderr, and an interactive session on a
+// terminal is offered the model switcher instead (requirement 051).
 //
 // Failing to reach the server is deliberately not fatal: the configured default
 // is kept and the reason is reported on stderr, so a server that is still
@@ -149,7 +150,7 @@ func resolveModelAtStartup(cfg *config.Config) {
 		return
 	}
 
-	model, note, err := inference.DetectModel(cfg)
+	ids, note, err := inference.DetectModelList(cfg)
 	if err != nil {
 		cfg.ModelAutoDetected = false
 		if !cfg.Quiet {
@@ -161,15 +162,86 @@ func resolveModelAtStartup(cfg *config.Config) {
 		return
 	}
 
-	// The server offered more than one model and the first was taken on the
-	// user's behalf. The name still came from the server, so it stays labelled
-	// as detected, but say plainly that the pick was arbitrary.
-	if note != "" && !cfg.Quiet {
-		fmt.Fprintf(os.Stderr, "%sNote: %s%s\n", colors.GetColor("yellow"), note, colors.GetColor("reset"))
+	// The first model the server reports is the session's model (requirement
+	// 050). The name came from the server, so it stays labelled as detected.
+	cfg.Model = ids[0]
+	cfg.ModelAutoDetected = true
+
+	if note == "" {
+		// A single model: nothing was chosen on the user's behalf.
+		return
 	}
 
-	cfg.Model = model
-	cfg.ModelAutoDetected = true
+	// Several models were offered. An interactive session on a terminal gets
+	// the interactive switcher instead of a silent guess (requirement 051):
+	// the first model starts out pre-selected, so Enter accepts the same
+	// auto-detection the note below announces.
+	if canOfferStartupModelSwitch(cfg) {
+		picked, err := promptStartupModelSwitch(cfg, ids)
+		if err == nil {
+			cfg.Model = picked
+			return
+		}
+		if !cfg.Quiet && !errors.Is(err, tui.ErrSelectCancelled) {
+			fmt.Fprintf(os.Stderr, "%sWarning: model switcher failed: %v; using %q%s\n",
+				colors.GetColor("yellow"), err, cfg.Model, colors.GetColor("reset"))
+			return
+		}
+		if !cfg.Quiet {
+			fmt.Fprintf(os.Stderr, "%sNote: kept the first model (%s) of the %d offered; run /model to switch later.%s\n",
+				colors.GetColor("yellow"), ids[0], len(ids), colors.GetColor("reset"))
+		}
+		return
+	}
+
+	// Not an interactive terminal session (one-shot, piped stdin, --quiet):
+	// say plainly that the pick of the first model was arbitrary.
+	if !cfg.Quiet {
+		fmt.Fprintf(os.Stderr, "%sNote: %s%s\n", colors.GetColor("yellow"), note, colors.GetColor("reset"))
+	}
+}
+
+// isInteractiveRun reports whether the process was started as an interactive
+// session (no one-shot prompt from any source), mirroring the run-mode
+// detection in main.
+func isInteractiveRun(cfg *config.Config) bool {
+	return cfg.Prompt == "" && cfg.PromptFile == "" && !cfg.UseStdin && cfg.Goal == ""
+}
+
+// selectIntroWidth is the width of the terminal the switcher is drawn on,
+// with a conservative default when it cannot be determined.
+func selectIntroWidth() int {
+	if w, _, err := term.GetSize(int(os.Stdin.Fd())); err == nil && w > 0 {
+		return w
+	}
+	return 80
+}
+
+// canOfferStartupModelSwitch decides whether the startup model switcher may
+// run: interactive session, a real terminal to draw on, and not --quiet
+// (which promises minimal output). It is a variable so tests can exercise the
+// switcher without a terminal.
+var canOfferStartupModelSwitch = func(cfg *config.Config) bool {
+	return !cfg.Quiet && isInteractiveRun(cfg) && term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+// promptStartupModelSwitch offers the interactive model switcher at startup
+// when the server listed several models (requirement 051). The first model --
+// the one auto-detection would have adopted -- starts out selected, so the
+// auto-selected default is one Enter away.
+func promptStartupModelSwitch(cfg *config.Config, ids []string) (string, error) {
+	reset := colors.GetColor("reset")
+	intro := fmt.Sprintf("The server at %s offers %d models; %q is pre-selected.",
+		cfg.APIEndpoint, len(ids), ids[0])
+	// Truncate to the terminal width: a wrapped line would push the
+	// pick-list frame down and desynchronise its in-place repaint.
+	width := selectIntroWidth()
+	fmt.Printf("%s%s%s\n", colors.GetColor("dim"), tui.TruncateToWidth(intro, width), reset)
+	idx, err := tui.SelectFromList("Select the model for this session", ids, 0)
+	if err != nil {
+		return "", err
+	}
+	return ids[idx], nil
 }
 
 // modelNoticeLine describes the model in use and where the name came from.
@@ -348,6 +420,8 @@ func displayHelp() {
 	fmt.Println("  /stats       - Display runtime statistics")
 	fmt.Println("  /clear       - Clear the output display")
 	fmt.Println("  /clear-history - Clear input history")
+	fmt.Println("  /model [name]  - Interactive model switcher (lists the server's models), or switch to a named model directly")
+	fmt.Println("  /mod           - Alias of /model")
 	fmt.Println("  /read-only [on|off] - Enable or disable read-only mode")
 	fmt.Println("  /dump         - Dump current context to JSON file")
 	fmt.Println("  /compress    - Manually trigger context compression")
@@ -681,6 +755,9 @@ func handleInteractiveCommand(input string, ag *agent.Agent, tuiInstance *tui.TU
 	case "clear-history":
 		tuiInstance.ClearHistory()
 		return input, true
+	case "model", "mod":
+		switchModel(ag, cfg, arg)
+		return input, true
 	case "read-only":
 		on := arg != "off"
 		ag.GetToolExecutor().SetReadOnly(on)
@@ -762,9 +839,80 @@ func handleInteractiveCommand(input string, ag *agent.Agent, tuiInstance *tui.TU
 		return buildCreateSkillPrompt(arg), false
 	default:
 		fmt.Printf("%sUnknown command: /%s%s\n", colors.GetColor("red"), command, colors.GetColor("reset"))
-		fmt.Printf("%sAvailable commands: /stats, /clear, /clear-history, /read-only, /compress, /dump, /goal, /goal-off, /skill, /skills, /create-skill, /schedule%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
+		fmt.Printf("%sAvailable commands: /stats, /clear, /clear-history, /model, /read-only, /compress, /dump, /goal, /goal-off, /skill, /skills, /create-skill, /schedule%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
 		return input, true
 	}
+}
+
+// modelListTimeout bounds the model-list query made by the /model command.
+// It mirrors the startup detection bound (requirement 050): a dead endpoint
+// should cost seconds, not the 24-hour chat timeout.
+const modelListTimeout = 10 * time.Second
+
+// switchModel implements /model and its /mod alias (requirement 051).
+//
+// "/model <name>" switches to that model directly, without querying the
+// server: the user has named the model, and a server that accepts models the
+// list endpoint does not report should not be second-guessed.
+//
+// "/model" with no argument asks the server which models it serves and opens
+// the interactive pick-list, pre-selected at the model currently in use.
+// Cancelled or failed selections leave the session's model untouched.
+func switchModel(ag *agent.Agent, cfg *config.Config, arg string) {
+	reset := colors.GetColor("reset")
+
+	if arg != "" {
+		applyModelSwitch(ag, cfg, arg)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), modelListTimeout)
+	defer cancel()
+
+	models, err := ag.ListModels(ctx)
+	if err != nil {
+		fmt.Printf("%s[Model list failed: %v]%s\n", colors.GetColor("red"), err, reset)
+		return
+	}
+
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		if id := strings.TrimSpace(m.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		fmt.Printf("%s[The server at %s reported no models]%s\n", colors.GetColor("red"), cfg.APIEndpoint, reset)
+		return
+	}
+
+	// Pre-select the model in use, if the server's listing recognises it.
+	initial := 0
+	for i, id := range ids {
+		if id == ag.Model() {
+			initial = i
+			break
+		}
+	}
+
+	idx, err := tui.SelectFromList(fmt.Sprintf("Select a model from %s", cfg.APIEndpoint), ids, initial)
+	if err != nil {
+		fmt.Printf("%s[Model switch cancelled; still using %q]%s\n", colors.GetColor("dim"), ag.Model(), reset)
+		return
+	}
+	applyModelSwitch(ag, cfg, ids[idx])
+}
+
+// applyModelSwitch makes model the session's model: the agent's inference
+// client starts talking to it, the config records it (so the banner and
+// anything else reading cfg agree), and the exported environment is refreshed
+// so subagents spawned later inherit the switched model too.
+func applyModelSwitch(ag *agent.Agent, cfg *config.Config, model string) {
+	ag.SetModel(model)
+	cfg.Model = model
+	cfg.ModelAutoDetected = false
+	os.Setenv("CODING_AGENT_MODEL", model)
+	fmt.Printf("%s[Model switched to: %s]%s\n", colors.GetColor("green"), model, colors.GetColor("reset"))
 }
 
 // buildCreateSkillPrompt returns the prompt injected to the model when the user
@@ -894,7 +1042,7 @@ func runInteractiveMode(cfg *config.Config) error {
 	// Display welcome screen
 	displayVersion(cfg)
 	fmt.Printf("%sType your request below. Use Ctrl+C to exit.%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
-	fmt.Printf("%sCommands start with '/': /stats, /clear, /clear-history, /read-only, /compress, /goal, /goal-off, /skill, /skills, /create-skill, /schedule%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
+	fmt.Printf("%sCommands start with '/': /stats, /clear, /clear-history, /model, /read-only, /compress, /goal, /goal-off, /skill, /skills, /create-skill, /schedule%s\n", colors.GetColor("dim"), colors.GetColor("reset"))
 	fmt.Println()
 
 	// Initialize TUI

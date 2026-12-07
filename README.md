@@ -8,7 +8,8 @@ A minimal coding agent harness written in Go with a basic TUI supporting tool ca
 - **Tool Calling**: Support for bash, file read/write, line insertion, text replacement, file search, task tracking, and image viewing (vision) tools
 - **Read-Only Mode**: `--read-only` flag restricts the agent to read-only operations (only `read_file`, `read_lines`, `list_files`, `grep`, `git_log`, `git_show`, `git_diff`, and `view_image`)
 - **Streaming Inference**: Real-time token streaming for better UX
-- **Model Auto-Detection**: Skip `--model` and the agent asks the server which model it serves, then uses it — the common case of a local server with one model loaded (when several are listed, the first is used and the choice is announced). Startup shows which model is in use and where the name came from
+- **Model Auto-Detection**: Skip `--model` and the agent asks the server which model it serves, then uses it — the common case of a local server with one model loaded. When several are listed, an interactive session is offered the model switcher with the first pre-selected. Startup shows which model is in use and where the name came from
+- **Interactive Model Switcher**: `/model` (alias `/mod`) lists the server's models and switches the session to the chosen one; `/model <name>` switches directly
 - **Typewriter Streaming**: Streamed tokens are buffered and released one letter at a time, paced so the buffer always drains within 0.1 seconds (`--no-typewriter` to disable)
 - **Context Management**: Automatic context compression when limits are approached
 - **Goal Mode**: Set a goal with `/goal` and the agent will automatically check if it's achieved
@@ -79,13 +80,18 @@ first one:
 
 Notes:
 
-- **Several models: the first one wins, out loud.** If the endpoint offers more
-  than one, the first in the server's own order is used and startup prints a
-  `Note: ... offers N models; using the first (X); other candidates: ...` line
-  on stderr, so the pick is never silent. Pass `--model` to choose deliberately
-  — strongly advised for hosted endpoints, where "first" is an arbitrary slice
-  of a catalog rather than the model you meant to use. `--quiet` hides the note
-  but not the pick.
+- **Several models: you get to choose.** In an interactive session the agent
+  opens the model switcher (`/model`) with the first model pre-selected, so
+  Enter accepts the auto-detected pick and the arrow keys choose another.
+  Outside a terminal (one-shot, piped, `--quiet`) the first model is still
+  used, announced by a `Note: ... offers N models; using the first (X); other
+  candidates: ...` line on stderr. Pass `--model` to choose deliberately
+  — strongly advised for hosted endpoints, where the listing is a catalog
+  rather than a set of loaded models.
+- **Switch models mid-session with `/model`.** The command lists the models
+  the server currently offers (alias `/mod`); `/model <name>` switches to a
+  named model without querying. The conversation keeps going on the new
+  model, and subagents spawned afterwards inherit it.
 - **A server that cannot be reached is not fatal.** Startup warns on stderr and
   falls back to the `llama3` default, bounded by its own 10 second timeout.
 - **Subagents inherit the detected model**, so only the parent queries the
@@ -153,6 +159,8 @@ Only `read_file`, `read_lines`, `list_files`, `grep`, `git_log`, `git_show`, `gi
 - `/stats` - Display runtime statistics
 - `/clear` - Clear the output display
 - `/clear-history` - Clear input history
+- `/model` - Interactive model switcher: lists the models the server offers (alias `/mod`)
+- `/model <name>` - Switch to a named model directly, without querying the server
 - `/read-only` - Enable read-only mode (disables write operations)
 - `/compress` - Manually trigger context compression
 - `/goal <prompt>` - Set a goal to guide the agent (e.g., `/goal Create a REST API`)
@@ -362,6 +370,7 @@ Detailed specifications for all features are documented in the `requirements/` f
 - **048-schedule-ping-tool.md**: Schedule tool for delivering messages to the LLM later
 - **049-typewriter-streaming.md**: Typewriter rendering of streamed output (buffered, one letter at a time, 0.1 s drain window)
 - **050-model-autodetection.md**: Model auto-detection from the server's model list when `--model` is not given
+- **051-interactive-model-switcher.md**: Interactive model switcher (`/model`, `/mod`) and the startup pick-list when the server offers several models
 
 ## Development
 

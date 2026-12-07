@@ -36,7 +36,8 @@ All requirements are in the `requirements/` folder, numbered sequentially:
 - **041-044**: Vision, todo, theme, and context dump/load features
 - **045-048**: move_text tool, Agent Skills, scheduled message features
              (046 web UI was removed - see that file)
-- **049-050**: Typewriter streaming and model auto-detection
+- **049-051**: Typewriter streaming, model auto-detection, interactive
+  model switcher (`/model`)
 
 To find requirements for a feature:
 1. List requirements: `ls requirements/`
@@ -67,8 +68,16 @@ To find requirements for a feature:
 ### inference/models.go
 - Model discovery from the server's model list (requirement 050)
 - `ListModels()` - `GET /v1/models` (endpoint-aware path, see `buildModelsURL()`)
-- `DetectModel()` - returns the single model the endpoint serves; refuses to
-  guess between several, so callers keep their configured default
+- `DetectModel()` - chooses the session model: the single one when there is
+  one, otherwise the first of several (plus a note saying the pick was
+  arbitrary), per requirement 050's revised design
+- `DetectModelList()` - listing-level variant: every model id in the server's
+  order plus the ambiguity note (backs the interactive switcher, req 051)
+
+### tui/select.go
+- `SelectFromList()` - interactive pick-list (arrow keys, Enter, Esc) used by
+  the `/model` switcher and the startup model choice (requirement 051);
+  degrades to a numbered prompt when stdin is not a terminal
 
 ### tools/tools.go
 - Tool executor implementation
@@ -154,6 +163,13 @@ cat debug.log
 | Build commands | `Makefile` |
 
 ## New Features (vNext)
+
+### Interactive Model Switcher
+The agent can switch models mid-session and at startup (requirement 051):
+- `/model` / `/mod`: interactive pick-list of the server's models
+- `/model <name>`: switch to a named model directly
+- Startup: when the server lists several models, an interactive session is
+  offered the same pick-list with the first model pre-selected
 
 ### Context Dump/Load
 The agent supports persisting conversation context to JSON files:

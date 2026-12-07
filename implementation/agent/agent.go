@@ -290,6 +290,32 @@ func (a *Agent) SetMaxDisplayWidth(width int) {
 	a.inference.SetMaxDisplayWidth(width)
 }
 
+// SetModel switches the model used for subsequent inference calls (requirement
+// 051). The conversation context is kept as is: the next request simply goes
+// to the new model. Both the agent's config and the inference client are
+// updated so anything reading either sees the same name.
+func (a *Agent) SetModel(model string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.config.Model = model
+	a.inference.SetModel(model)
+}
+
+// Model returns the model name currently in use.
+func (a *Agent) Model() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.inference.GetModel()
+}
+
+// ListModels asks the inference server which models it serves, for the
+// interactive model switcher (requirement 051). It is the same query the
+// startup auto-detection runs (requirement 050), on the session's own client,
+// so endpoint quirks and credentials are handled in exactly one place.
+func (a *Agent) ListModels(ctx context.Context) ([]inference.ModelInfo, error) {
+	return a.inference.ListModels(ctx)
+}
+
 // GetSystemPrompt returns the current system prompt.
 func (a *Agent) GetSystemPrompt() string {
 	return a.systemPrompt
