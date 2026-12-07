@@ -26,6 +26,10 @@
 //   - lines are truncated to the terminal's display width (East Asian wide
 //     characters count as two columns), so in the normal case nothing wraps
 //     in the first place;
+//   - every line ends with an explicit CR+LF: raw mode disables the kernel's
+//     output processing (OPOST), so a bare LF would move the cursor down
+//     while keeping the column and staircase the frame one line further
+//     right with every row;
 //   - the frame is capped to the terminal height, so it never scrolls off
 //     the top of the screen where the repaint could not reach it.
 
@@ -127,7 +131,7 @@ func selectFromList(intro, title string, items []string, initial int) (int, erro
 
 	width, height := TerminalSize()
 	if intro != "" {
-		fmt.Printf("%s%s%s\n", colors.GetColor("dim"), truncateToWidth(intro, width),
+		fmt.Printf("%s%s%s\r\n", colors.GetColor("dim"), truncateToWidth(intro, width),
 			colors.GetColor("reset"))
 	}
 	viewport := selectViewportHeight(height, len(items))
@@ -153,10 +157,10 @@ func selectFromList(intro, title string, items []string, initial int) (int, erro
 				cursor++
 			}
 		case selectKeyEnter:
-			fmt.Println()
+			fmt.Print("\r\n")
 			return cursor, nil
 		case selectKeyCancel:
-			fmt.Println()
+			fmt.Print("\r\n")
 			return -1, ErrSelectCancelled
 		default: // selectKeyIgnore: repaint and keep waiting
 		}
@@ -223,27 +227,31 @@ func selectViewportHeight(height, itemCount int) int {
 // counts output lines to move the cursor, a wrapped line can not
 // desynchronise subsequent frames: stale fragments (including wrap
 // leftovers) are always erased.
+//
+// Line endings are explicit CR+LF: the selector runs in raw mode, where the
+// kernel no longer translates LF to CR+LF, and a bare LF would keep the
+// cursor's column and staircase the frame.
 func drawSelectList(title string, items []string, cursor, top, viewport, width, linesDrawn int) int {
 	reset := colors.GetColor("reset")
 	cyanBold := colors.GetColor("cyan") + colors.GetColor("bold")
 
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "%s%s%s\n", cyanBold, truncateToWidth(title, width), reset)
+	fmt.Fprintf(&b, "%s%s%s\r\n", cyanBold, truncateToWidth(title, width), reset)
 
 	end := min(top+viewport, len(items))
 	for i := top; i < end; i++ {
 		if i == cursor {
-			fmt.Fprintf(&b, "%s \u276f %s%s\n", cyanBold,
+			fmt.Fprintf(&b, "%s \u276f %s%s\r\n", cyanBold,
 				truncateToWidth(items[i], width-3), reset)
 		} else {
-			fmt.Fprintf(&b, "   %s\n", truncateToWidth(items[i], width-3))
+			fmt.Fprintf(&b, "   %s\r\n", truncateToWidth(items[i], width-3))
 		}
 	}
 
 	hint := fmt.Sprintf("  [%d-%d of %d]  \u2191/\u2193 move \u00b7 Enter select \u00b7 Esc cancel",
 		top+1, end, len(items))
-	fmt.Fprintf(&b, "%s%s%s\n", colors.GetColor("dim"), truncateToWidth(hint, width), reset)
+	fmt.Fprintf(&b, "%s%s%s\r\n", colors.GetColor("dim"), truncateToWidth(hint, width), reset)
 
 	var out strings.Builder
 	if linesDrawn > 0 {

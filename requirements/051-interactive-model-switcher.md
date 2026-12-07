@@ -115,6 +115,10 @@ startup pick should be a question rather than a note.
   - every line (title, rows, hint, intro) is truncated to the terminal's
     **display width** — East Asian wide characters and emoji count as two
     columns — so in the normal case nothing wraps in the first place;
+  - every line (title, rows, hint, intro) ends with an explicit **CR+LF**:
+    raw mode disables the kernel's output processing (OPOST), so a bare LF
+    would move the cursor down while keeping its column and staircase the
+    frame one line further right with every row;
   - the frame is capped to the terminal height (minus title, hint and
     slack), so it always fits on the clean canvas.
 - Key reading takes the whole burst in one `Read`: terminals deliver an

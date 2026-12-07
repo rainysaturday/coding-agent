@@ -290,8 +290,9 @@ func TestDrawSelectList_NeverWraps(t *testing.T) {
 		drawSelectList(strings.Repeat("t", 100), items, 0, 0, 10, width, 0)
 	})
 	for i, line := range strings.Split(out, "\n") {
-		// Strip ANSI escape sequences before measuring.
-		plain := ansiRe.ReplaceAllString(line, "")
+		// Strip ANSI escape sequences and the CR of the explicit CRLF
+		// before measuring.
+		plain := strings.ReplaceAll(ansiRe.ReplaceAllString(line, ""), "\r", "")
 		if n := len([]rune(plain)); n > width {
 			t.Errorf("line %d is %d runes, over the %d-column terminal: %q", i, n, width, plain)
 		}
