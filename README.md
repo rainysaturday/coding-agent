@@ -114,6 +114,22 @@ Notes:
 ./coding-agent --no-typewriter
 ```
 
+### The Prompt Bar
+
+Each interactive prompt is preceded by a status bar:
+
+```
+[15:04:05] [+2m30s] [Context: 100000 / 128000 (78.1%) ⚠] [Schedules: 2] ❯
+```
+
+- `[15:04:05]` — the current local time (24-hour clock), refreshed on every
+  redraw
+- `[+2m30s]` — time elapsed since the previous prompt was submitted, i.e.
+  how long the agent has been working since your last input; hidden until
+  the first prompt of the session is submitted
+- `[Context: ...]` — context window usage with a warning indicator
+- `[Schedules: N]` — registered scheduled messages, shown only when any exist
+
 ### Running One-Shot Mode
 
 ```bash
@@ -371,6 +387,8 @@ Detailed specifications for all features are documented in the `requirements/` f
 - **049-typewriter-streaming.md**: Typewriter rendering of streamed output (buffered, one letter at a time, 0.1 s drain window)
 - **050-model-autodetection.md**: Model auto-detection from the server's model list when `--model` is not given
 - **051-interactive-model-switcher.md**: Interactive model switcher (`/model`, `/mod`) and the startup pick-list when the server offers several models
+- **052-subagent-model-parameter.md**: Subagent `model` parameter — the calling model picks which model a subagent runs on
+- **053-prompt-bar-timestamp-elapsed.md**: Prompt-bar timestamp and elapsed-time-since-last-prompt indicator
 
 ## Development
 

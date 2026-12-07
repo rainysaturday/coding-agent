@@ -39,6 +39,12 @@ type TUI struct {
 	transitionedFromReasoning bool   // Whether we've transitioned from reasoning to normal content
 	scheduleCount             int    // Number of scheduled messages (prompt-bar counter, req 048)
 	promptActive              bool   // Whether the prompt input line is currently displayed
+	// lastPromptTime records when the most recent non-empty prompt was
+	// submitted. The prompt bar shows the time elapsed since then, so the
+	// user can see how long the agent has been working since the last human
+	// input (requirement 053). It stays zero until the first prompt is
+	// submitted, and the elapsed counter is omitted until then.
+	lastPromptTime time.Time
 	// lastOutputNewline records whether the most recent streamed output ended on
 	// a newline, so a repaint after an asynchronous run does not erase output
 	// that is still mid-line (requirement 048).
@@ -145,6 +151,14 @@ func (t *TUI) Prompt() (string, error) {
 	if input == "" {
 		return "", nil
 	}
+
+	// Remember when this prompt was submitted. The next prompt bar shows how
+	// long the agent has been working since this human input (requirement
+	// 053). Empty submissions do not reset the baseline: no agent work
+	// follows them, so the counter keeps measuring the previous prompt.
+	t.mu.Lock()
+	t.lastPromptTime = time.Now()
+	t.mu.Unlock()
 
 	// Add to history
 	t.addToHistory(input)
@@ -683,6 +697,11 @@ func (t *TUI) printContextSizeInternal() {
 	size := t.contextSize
 	max := t.maxContextSize
 
+	// The time info leads the bar (requirement 053): when the turn ended,
+	// how long the agent worked since the last human input, then the usage
+	// indicators.
+	t.printTimeInfoInternal()
+
 	if max > 0 {
 		percentage := float64(size) / float64(max) * 100
 		var indicator string
@@ -709,6 +728,47 @@ func (t *TUI) printContextSizeInternal() {
 	}
 
 	t.printScheduleCountInternal()
+}
+
+// printTimeInfoInternal prints the prompt-bar clock and, once at least one
+// prompt has been submitted, the time elapsed since that prompt started —
+// i.e. how long the agent has been working since the last human input
+// (requirement 053). The elapsed counter is omitted until the first prompt
+// is submitted, so a fresh session is not cluttered with a meaningless zero.
+// Caller must hold t.mu.
+func (t *TUI) printTimeInfoInternal() {
+	fmt.Printf("%s[%s]%s ", colors.GetColor("dim"), formatPromptClock(time.Now()), colors.GetColor("reset"))
+	if !t.lastPromptTime.IsZero() {
+		fmt.Printf("%s[+%s]%s ", colors.GetColor("cyan"), formatPromptElapsed(time.Since(t.lastPromptTime)), colors.GetColor("reset"))
+	}
+}
+
+// formatPromptClock renders the prompt-bar timestamp: the local time of day
+// in 24-hour HH:MM:SS form.
+func formatPromptClock(t time.Time) string {
+	return t.Format("15:04:05")
+}
+
+// formatPromptElapsed renders a duration for the prompt-bar elapsed counter:
+// compact and fixed-width within each unit range ("45s", "2m05s", "1h05m").
+// Negative durations (a clock jump backwards) clamp to zero.
+func formatPromptElapsed(d time.Duration) string {
+	total := int(d.Seconds())
+	if total < 0 {
+		total = 0
+	}
+	hours := total / 3600
+	minutes := (total % 3600) / 60
+	seconds := total % 60
+
+	switch {
+	case hours > 0:
+		return fmt.Sprintf("%dh%02dm", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dm%02ds", minutes, seconds)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
 }
 
 // printScheduleCountInternal prints the scheduled-message counter shown on the

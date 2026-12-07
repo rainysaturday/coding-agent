@@ -9,8 +9,8 @@ This guide helps agents quickly understand the project structure and find releva
 ├── requirements/      # All requirement specifications
 │   ├── 001-go-runtime.md
 │   ├── 002-tui-input-prompt.md
-│   ├── ...            # 29 requirements total
-│   └── 029-system-prompt-environment-info.md
+│   ├── ...            # 53 requirements total
+│   └── 053-prompt-bar-timestamp-elapsed.md
 ├── implementation/    # Go source code
 │   ├── agent/         # Core agent logic (agent.go)
 │   ├── config/        # Configuration parsing (config.go)
@@ -38,6 +38,8 @@ All requirements are in the `requirements/` folder, numbered sequentially:
              (046 web UI was removed - see that file)
 - **049-051**: Typewriter streaming, model auto-detection, interactive
   model switcher (`/model`)
+- **052-053**: Subagent model parameter; prompt-bar timestamp and
+  elapsed-time-since-last-prompt indicator
 
 To find requirements for a feature:
 1. List requirements: `ls requirements/`
