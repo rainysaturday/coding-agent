@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,65 @@ import (
 
 // clockPattern matches the prompt-bar timestamp segment, e.g. [09:05:03].
 var clockPattern = regexp.MustCompile(`\[\d{2}:\d{2}:\d{2}\]`)
+
+// elapsedPattern matches the prompt-bar elapsed-counter segment, e.g.
+// [+2m05s], capturing the duration text.
+var elapsedPattern = regexp.MustCompile(`\[\+([^\]]+)\]`)
+
+// parseElapsedSeconds converts a rendered elapsed counter ("45s", "2m05s",
+// "1h05m") back into whole seconds. It reports false for anything that is
+// not a counter in the format produced by formatPromptElapsed.
+func parseElapsedSeconds(s string) (int, bool) {
+	if h, rest, ok := strings.Cut(s, "h"); ok {
+		hours, err1 := strconv.Atoi(h)
+		minutes, err2 := strconv.Atoi(strings.TrimSuffix(rest, "m"))
+		if err1 != nil || err2 != nil {
+			return 0, false
+		}
+		return hours*3600 + minutes*60, true
+	}
+	if m, rest, ok := strings.Cut(s, "m"); ok {
+		minutes, err1 := strconv.Atoi(m)
+		seconds, err2 := strconv.Atoi(strings.TrimSuffix(rest, "s"))
+		if err1 != nil || err2 != nil {
+			return 0, false
+		}
+		return minutes*60 + seconds, true
+	}
+	seconds, err := strconv.Atoi(strings.TrimSuffix(s, "s"))
+	if err != nil {
+		return 0, false
+	}
+	return seconds, true
+}
+
+// checkElapsedWithin verifies that the elapsed counter rendered in out parses
+// and that its value falls within [before-baseline, after-baseline]. The
+// counter is read from the clock when the bar is drawn, which may tick during
+// the capture, so asserting against the bracketing window keeps the test
+// correct no matter how slow the machine is — unlike matching a fixed minute
+// bucket, which flips if the capture crosses a unit boundary. It reports any
+// failure and returns whether the check passed.
+func checkElapsedWithin(t *testing.T, out string, baseline, before, after time.Time) bool {
+	t.Helper()
+	match := elapsedPattern.FindStringSubmatch(out)
+	if match == nil {
+		t.Errorf("output has no elapsed counter: %q", out)
+		return false
+	}
+	secs, ok := parseElapsedSeconds(match[1])
+	if !ok {
+		t.Errorf("elapsed counter [%s] is not in the expected format", match[1])
+		return false
+	}
+	lo := int(before.Sub(baseline).Seconds())
+	hi := int(after.Sub(baseline).Seconds())
+	if secs < lo || secs > hi {
+		t.Errorf("elapsed counter [%s] = %ds, want between %ds and %ds", match[1], secs, lo, hi)
+		return false
+	}
+	return true
+}
 
 func TestFormatPromptElapsed(t *testing.T) {
 	tests := []struct {
@@ -84,17 +144,21 @@ func TestPromptBarOmitsElapsedWithoutPriorPrompt(t *testing.T) {
 func TestPromptBarShowsElapsedSinceLastPrompt(t *testing.T) {
 	tui := NewTUI(config.DefaultConfig())
 	tui.SetContextSize(100, 1000)
+	baseline := time.Now().Add(-125 * time.Second)
 	tui.mu.Lock()
-	tui.lastPromptTime = time.Now().Add(-125 * time.Second)
+	tui.lastPromptTime = baseline
 	tui.mu.Unlock()
 
+	before := time.Now()
 	out := captureStdout(t, func() {
 		tui.printContextSize()
 	})
-	// The exact second may tick during the capture, so accept any 2mXXs.
-	if !regexp.MustCompile(`\[\+2m\d{2}s\]`).MatchString(out) {
-		t.Errorf("prompt bar is missing the elapsed counter: %q", out)
-	}
+	after := time.Now()
+
+	// The bar reads the clock when it is drawn, which may tick during the
+	// capture, so the counter is checked against the bracketing window
+	// instead of a fixed minute bucket.
+	checkElapsedWithin(t, out, baseline, before, after)
 	if strings.Index(out, "[+") > strings.Index(out, "[Context:") {
 		t.Error("the elapsed counter should precede the context indicator")
 	}
@@ -196,21 +260,25 @@ func TestRepaintKeepsTimeInfo(t *testing.T) {
 	tui := NewTUI(config.DefaultConfig())
 	tui.SetContextSize(100, 1000)
 	tui.SetScheduleCount(1)
+	baseline := time.Now().Add(-90 * time.Second)
 	tui.mu.Lock()
 	tui.promptActive = true
 	tui.inputLine = "ping"
-	tui.lastPromptTime = time.Now().Add(-90 * time.Second)
+	tui.lastPromptTime = baseline
 	tui.mu.Unlock()
 
+	before := time.Now()
 	out := captureStdout(t, func() {
 		tui.SetScheduleCount(2)
 	})
+	after := time.Now()
+
 	if !clockPattern.MatchString(out) {
 		t.Errorf("repainted prompt bar lost the timestamp: %q", out)
 	}
-	if !strings.Contains(out, "[+1m") {
-		t.Errorf("repainted prompt bar lost the elapsed counter: %q", out)
-	}
+	// As above, the counter is checked against the bracketing window rather
+	// than a fixed minute bucket.
+	checkElapsedWithin(t, out, baseline, before, after)
 	if !strings.Contains(out, promptGlyph()+"ping") {
 		t.Errorf("the typed input should survive the redraw, got %q", out)
 	}
